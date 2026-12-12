@@ -1,4 +1,3 @@
-
 services:
   paylink-api:
     build:
@@ -10,9 +9,22 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       ASPNETCORE_HTTP_PORTS: 8080
+      ConnectionStrings__Default: "Server=sqlserver;Database=PayLink;User Id=sa;Password=${MSSQL_SA_PASSWORD:-PayLink_Dev_Pass123!};TrustServerCertificate=True"
+      Messaging__Provider: RabbitMq
+      Messaging__RabbitMq__Host: rabbitmq
+      Messaging__RabbitMq__User: "${RABBITMQ_USER:-paylink}"
+      Messaging__RabbitMq__Password: "${RABBITMQ_PASSWORD:-PayLink_Rabbit_Dev1}"
     depends_on:
       sqlserver:
         condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
 
   sqlserver:
     image: mcr.microsoft.com/mssql/server:2022-latest
@@ -42,6 +54,22 @@ services:
       timeout: 5s
       retries: 10
       start_period: 30s
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: paylink-broker
+    environment:
+      RABBITMQ_DEFAULT_USER: "${RABBITMQ_USER:-paylink}"
+      RABBITMQ_DEFAULT_PASS: "${RABBITMQ_PASSWORD:-PayLink_Rabbit_Dev1}"
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
 
 volumes:
   sqlserver-data:
