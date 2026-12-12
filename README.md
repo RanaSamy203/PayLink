@@ -15,20 +15,32 @@ From a clean clone:
 docker compose up --build
 ```
 
-This starts two containers:
+This starts three containers:
 
 | Container | What it is | Address |
 |---|---|---|
-| `paylink-api` | The PayLink API | http://localhost:8080 |
+| `paylink-api` | The PayLink API (Swagger UI at `/swagger`, health check at `/health`) | http://localhost:8080 |
 | `paylink-database` | SQL Server 2022 (Developer edition) | `localhost,1433`, user `sa` |
+| `paylink-broker` | RabbitMQ message broker (event bus) | `localhost:5672`, management page http://localhost:15672 |
 
-The API waits until the database passes its health check, which can take up to a minute on the first start. When it is up, http://localhost:8080 returns `Hello World!`.
+The API waits until the database and the broker pass their health checks, which can take up to a minute on the first start. On start it creates the `PayLink` database and applies the SQL migration scripts. When it is up, http://localhost:8080 returns `Hello World!` and http://localhost:8080/health returns `Healthy`.
 
 Stop everything with `docker compose down`. Add `-v` to also delete the database volume.
 
 ### Database password
 
-`docker-compose.yml` uses a development default password, so a clean clone starts with no extra setup. To use your own, copy `.env.example` to `.env` and change `MSSQL_SA_PASSWORD`. SQL Server requires at least 8 characters with upper case, lower case, a digit and a symbol. `.env` is ignored by Git; never commit a real password.
+`docker-compose.yml` uses development default passwords, so a clean clone starts with no extra setup. To use your own, copy `.env.example` to `.env` and change `MSSQL_SA_PASSWORD`, `RABBITMQ_USER` and `RABBITMQ_PASSWORD`. SQL Server requires at least 8 characters with upper case, lower case, a digit and a symbol. `.env` is ignored by Git; never commit a real password.
+
+### Run without Docker (local SQL Server)
+
+`appsettings.Development.json` points to `Server=localhost;Database=PayLink` with Windows login. If your SQL Server is different (for example a named instance), override it in the terminal before running:
+
+```bash
+export ConnectionStrings__Default='Server=localhost\SQLEXPRESS;Database=PayLink;Trusted_Connection=True;TrustServerCertificate=True'
+dotnet run --project src/PayLink.Api
+```
+
+On start the API creates the `PayLink` database if needed, applies the SQL scripts of the Catalog module and the EF migrations of the Payments module. Swagger is at `/swagger`.
 
 ## Build, test and format
 
@@ -54,7 +66,9 @@ A pull request should only be merged when both jobs are green.
 
 | Path | Contents |
 |---|---|
-| `src/PayLink.Api` | The ASP.NET Core API |
+| `src/PayLink.Api` | The ASP.NET Core API. Modules live in `Modules/<Name>`; each module keeps its SQL migration scripts in `Modules/<Name>/Migrations` |
+| `src/PayLink.Contracts` | Interfaces, enums and events shared by all modules (no dependencies) |
+| `src/PayLink.Infrastructure` | Event bus (in-memory and RabbitMQ), SQL migration runner, health check |
 | `tests/PayLink.Tests` | xUnit tests |
 | `docs/design` | Design diagrams (Mermaid sources and exported PNGs) |
 | `docs/prompt-log.md` | Log of every AI tool use (brief section 6) |

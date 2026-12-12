@@ -19,6 +19,16 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
+    <PackageReference Include="Swashbuckle.AspNetCore" Version="6.9.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Modules\Catalog\Migrations\*.sql" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PayLink.Contracts\PayLink.Contracts.csproj" />
+    <ProjectReference Include="..\PayLink.Infrastructure\PayLink.Infrastructure.csproj" />
   </ItemGroup>
 
 </Project>
