@@ -1,0 +1,271 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.ConfigureHttpJsonOptions(options =>
+{
+    options.SerializerOptions.PropertyNamingPolicy =
+        JsonNamingPolicy.CamelCase;
+});
+
+var app = builder.Build();
+
+// Signing configuration
+var signingKeyId = app.Configuration["Signing:KeyId"] ?? "paylink-dev";
+
+var signingSecret = app.Configuration["Signing:Secret"]
+    ?? throw new InvalidOperationException(
+        "Signing:Secret is missing."
+    );
+
+Console.WriteLine($"Signing KeyId: {signingKeyId}");
+Console.WriteLine($"Signing Secret Length: {signingSecret.Length}");
+
+// Mock data
+var inquiries = new Dictionary<string, InquiryData>(
+    StringComparer.OrdinalIgnoreCase)
+{
+    ["12345"] = new("12345", "Sara Hassan", 35000),
+    ["67890"] = new("67890", "Omar Ali", 12550)
+};
+
+var payments = new ConcurrentDictionary<string, PaymentResponse>();
+
+// Health Check
+app.MapGet("/health", () =>
+{
+    return Results.Ok(new
+    {
+        service = "ElectroCo.Mock",
+        status = "Healthy"
+    });
+});
+
+// Inquiry API
+app.MapPost("/api/v2/inquiries", async (HttpRequest request) =>
+{
+    if (!await HasValidSignature(
+        request, signingKeyId, signingSecret))
+    {
+        return Results.Json(
+            new
+            {
+                code = "EC-401",
+                message = "Invalid request signature."
+            },
+            statusCode: StatusCodes.Status401Unauthorized
+        );
+    }
+
+    var input = await request.ReadFromJsonAsync<InquiryRequest>();
+
+    if (input is null ||
+        string.IsNullOrWhiteSpace(input.MeterRef))
+    {
+        return Results.BadRequest(new
+        {
+            code = "EC-400",
+            message = "meterRef is required."
+        });
+    }
+
+    if (!inquiries.TryGetValue(input.MeterRef, out var bill))
+    {
+        return Results.NotFound(new
+        {
+            code = "EC-404",
+            message = "Meter was not found."
+        });
+    }
+
+    return Results.Ok(new InquiryResponse(
+        Guid.NewGuid().ToString("N"),
+        bill.MeterRef,
+        bill.CustomerName,
+        bill.OutstandingPiasters,
+        "EGP",
+        "Outstanding"
+    ));
+});
+
+// Payment API
+app.MapPost("/api/v2/payments", async (HttpRequest request) =>
+{
+    if (!await HasValidSignature(
+        request, signingKeyId, signingSecret))
+    {
+        return Results.Json(
+            new
+            {
+                code = "EC-401",
+                message = "Invalid request signature."
+            },
+            statusCode: StatusCodes.Status401Unauthorized
+        );
+    }
+
+    var input = await request.ReadFromJsonAsync<PaymentRequest>();
+
+    if (input is null ||
+        string.IsNullOrWhiteSpace(input.PaymentRef) ||
+        string.IsNullOrWhiteSpace(input.MeterRef) ||
+        input.AmountPiasters <= 0)
+    {
+        return Results.BadRequest(new
+        {
+            code = "EC-400",
+            message = "Invalid payment request."
+        });
+    }
+
+    // Idempotency
+    if (payments.TryGetValue(input.PaymentRef, out var previous))
+    {
+        return Results.Ok(previous);
+    }
+
+    if (!inquiries.TryGetValue(input.MeterRef, out var bill))
+    {
+        return Results.NotFound(new
+        {
+            code = "EC-404",
+            message = "Meter was not found."
+        });
+    }
+
+    if (input.AmountPiasters > bill.OutstandingPiasters)
+    {
+        return Results.BadRequest(new
+        {
+            code = "EC-422",
+            message = "Amount exceeds outstanding bill."
+        });
+    }
+
+    var simulatedFailure =
+        request.Headers["X-Simulate-Failure"] == "true";
+
+    var result = new PaymentResponse(
+        input.PaymentRef,
+        simulatedFailure ? "Failed" : "Paid",
+        simulatedFailure
+            ? "EC-DECLINED"
+            : "EC-" + Guid.NewGuid().ToString("N")[..12],
+        simulatedFailure
+            ? "Payment was declined by the mock biller."
+            : "Payment confirmed."
+    );
+
+    var stored = payments.GetOrAdd(input.PaymentRef, result);
+
+    return Results.Ok(stored);
+});
+
+app.Run();
+
+// Signature Validation
+static async Task<bool> HasValidSignature(
+    HttpRequest request,
+    string expectedKeyId,
+    string secret)
+{
+    var receivedKeyId =
+        request.Headers["X-ElectroCo-KeyId"].ToString();
+
+    if (!string.Equals(
+        receivedKeyId,
+        expectedKeyId,
+        StringComparison.Ordinal))
+    {
+        Console.WriteLine("Authentication failed: KeyId mismatch.");
+        return false;
+    }
+
+    var suppliedSignature =
+        request.Headers["X-ElectroCo-Signature"].ToString();
+
+    if (string.IsNullOrWhiteSpace(suppliedSignature))
+    {
+        Console.WriteLine("Authentication failed: Signature missing.");
+        return false;
+    }
+
+    request.EnableBuffering();
+    request.Body.Position = 0;
+
+    using var reader = new StreamReader(
+        request.Body,
+        Encoding.UTF8,
+        leaveOpen: true
+    );
+
+    var body = await reader.ReadToEndAsync();
+
+    request.Body.Position = 0;
+
+    var key = Encoding.UTF8.GetBytes(secret);
+    var payload = Encoding.UTF8.GetBytes(body);
+
+    var hash = HMACSHA256.HashData(key, payload);
+
+    var expectedSignature =
+        Convert.ToHexString(hash).ToLowerInvariant();
+
+    var suppliedBytes =
+        Encoding.UTF8.GetBytes(suppliedSignature.ToLowerInvariant());
+
+    var expectedBytes =
+        Encoding.UTF8.GetBytes(expectedSignature);
+
+    var isValid =
+        suppliedBytes.Length == expectedBytes.Length &&
+        CryptographicOperations.FixedTimeEquals(
+            expectedBytes,
+            suppliedBytes
+        );
+
+    Console.WriteLine(
+        isValid
+            ? "Signature validation successful."
+            : "Authentication failed: Invalid signature."
+    );
+
+    return isValid;
+}
+
+// Models
+record InquiryRequest(string MeterRef);
+
+record InquiryResponse(
+    string InquiryRef,
+    string MeterRef,
+    string CustomerLabel,
+    long OutstandingPiasters,
+    string Currency,
+    string Status
+);
+
+record PaymentRequest(
+    string PaymentRef,
+    string InquiryRef,
+    string MeterRef,
+    long AmountPiasters,
+    string IdempotencyRef
+);
+
+record PaymentResponse(
+    string PaymentRef,
+    string Status,
+    string ProviderReference,
+    string Message
+);
+
+record InquiryData(
+    string MeterRef,
+    string CustomerName,
+    long OutstandingPiasters
+);
