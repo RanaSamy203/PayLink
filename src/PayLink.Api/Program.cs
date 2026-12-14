@@ -5,10 +5,22 @@ using PayLink.Api.Modules.Catalog;
 using PayLink.Api.Modules.Payments.Infrastructure.Persistence;
 using PayLink.Infrastructure.Messaging;
 using PayLink.Infrastructure.Persistence;
+using PayLink.Api.Modules.BillerIntegration;
+using PayLink.Api.Modules.BillerIntegration.Adapters.ElectroCo;
+using PayLink.Api.Modules.BillerIntegration.Adapters.AquaCo;
+using PayLink.Api.Modules.BillerIntegration.Adapters.TopUpNet;
 
 var builder = WebApplication.CreateBuilder(args);
 
 var connectionString = builder.Configuration.GetConnectionString("Default");
+
+
+// Biller Adapter
+
+builder.Services.AddHttpClient<ElectroCoAdapter>();
+builder.Services.AddHttpClient<AquaCoAdapter>();
+builder.Services.AddHttpClient<TopUpNetAdapter>();
+builder.Services.AddScoped<BillerAdapterFactory>();
 
 // Register services BEFORE Build()
 builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
