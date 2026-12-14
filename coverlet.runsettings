@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Coverage settings for the pipeline (NFR-6: at least 70% line coverage on domain logic).
+  We measure the PayLink code and leave out plumbing that unit tests do not target:
+  database migrations and EF mappings, Program.cs, HTTP endpoints, DI modules, hosting loops and the RabbitMQ adapter.
+-->
+<RunSettings>
+  <DataCollectionRunSettings>
+    <DataCollectors>
+      <DataCollector friendlyName="XPlat Code Coverage">
+        <Configuration>
+          <Format>cobertura</Format>
+          <Include>[PayLink.*]*</Include>
+          <Exclude>[PayLink.Tests]*</Exclude>
+          <ExcludeByFile>**/Migrations/**,**/Program.cs,**/*Endpoints.cs,**/*Module.cs,**/*DbContext.cs,**/*Configuration.cs,**/Persistence/**,**/RabbitMqEventBus.cs,**/BackgroundServices.cs,**/SqlServerHealthCheck.cs</ExcludeByFile>
+          <SkipAutoProps>true</SkipAutoProps>
+        </Configuration>
+      </DataCollector>
+    </DataCollectors>
+  </DataCollectionRunSettings>
+</RunSettings>

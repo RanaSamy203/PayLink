@@ -31,6 +31,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\PayLink.Api\PayLink.Api.csproj" />
+    <ProjectReference Include="..\..\src\PayLink.Notifications\PayLink.Notifications.csproj" />
+    <ProjectReference Include="..\..\src\PayLink.Reconciliation\PayLink.Reconciliation.csproj" />
   </ItemGroup>
 
 </Project>

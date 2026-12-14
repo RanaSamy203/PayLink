@@ -47,3 +47,14 @@ or `RabbitMq` (docker compose). A message whose handler throws is retried once a
 - Every module owns its tables and is the only one that writes to them. Other modules use the module's interface or its events.
 - Schema changes are SQL scripts named `V001__description.sql` in `Modules/<Name>/Migrations`, applied once at start-up
   and recorded in `schema_migrations`.
+
+## Notifications and Reconciliation services (owner: Member 3)
+
+- **Notifications** subscribes to `PaymentCompletedEvent`, `PaymentFailedEvent` and `PaymentUnknownEvent` and sends an SMS and a push message
+  for each (templates in `message_templates`). A failed delivery is tried again up to 3 more times, then marked `UNDELIVERED`.
+  `GET /api/notifications?paymentId=...` shows what was sent for a payment (support, FR-20).
+- **Reconciliation** subscribes to the same three events and keeps a copy of every payment. Each night (02:00 Cairo time) it compares the files in
+  `/data/settlements` (named `BILLERCODE_yyyy-MM-dd.csv`, columns `reference,amount,status,date`) with that copy. An Unknown payment found in the file
+  as SUCCESS becomes Completed, otherwise Failed, and Reconciliation publishes `PaymentReconciledEvent`.
+  **Member 2:** Payment Processing must subscribe to `PaymentReconciledEvent` and apply the result to the Unknown payment (Unknown to Completed, or Unknown to Failed, then the normal refund).
+- Both services expose `/health` and Swagger.

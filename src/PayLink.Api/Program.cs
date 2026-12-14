@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
+using PayLink.Api;
 using PayLink.Api.Modules.Catalog;
 using PayLink.Api.Modules.Payments.Infrastructure.Persistence;
 using PayLink.Infrastructure.Messaging;
@@ -38,6 +39,11 @@ app.UseSwaggerUI();
 app.MapGet("/", () => "Hello World!");
 app.MapHealthChecks("/health");
 app.MapCatalogEndpoints();
+
+if (app.Environment.IsDevelopment())
+{
+    app.MapDevEventEndpoints();
+}
 
 app.Run();
 

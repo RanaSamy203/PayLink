@@ -3,6 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    image: paylink/api:latest
     container_name: paylink-api
     ports:
       - "8080:8080"
@@ -16,6 +17,65 @@ services:
       Messaging__RabbitMq__Password: "${RABBITMQ_PASSWORD:-PayLink_Rabbit_Dev1}"
     depends_on:
       sqlserver:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  notifications:
+    build:
+      context: .
+      dockerfile: src/PayLink.Notifications/Dockerfile
+    image: paylink/notifications:latest
+    container_name: paylink-notifications
+    ports:
+      - "8081:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_HTTP_PORTS: 8080
+      ConnectionStrings__Default: "Server=sqlserver;Database=PayLink;User Id=sa;Password=${MSSQL_SA_PASSWORD:-PayLink_Dev_Pass123!};TrustServerCertificate=True"
+      Messaging__Provider: RabbitMq
+      Messaging__RabbitMq__Host: rabbitmq
+      Messaging__RabbitMq__User: "${RABBITMQ_USER:-paylink}"
+      Messaging__RabbitMq__Password: "${RABBITMQ_PASSWORD:-PayLink_Rabbit_Dev1}"
+    depends_on:
+      paylink-api:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  reconciliation:
+    build:
+      context: .
+      dockerfile: src/PayLink.Reconciliation/Dockerfile
+    image: paylink/reconciliation:latest
+    container_name: paylink-reconciliation
+    ports:
+      - "8082:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_HTTP_PORTS: 8080
+      ConnectionStrings__Default: "Server=sqlserver;Database=PayLink;User Id=sa;Password=${MSSQL_SA_PASSWORD:-PayLink_Dev_Pass123!};TrustServerCertificate=True"
+      Messaging__Provider: RabbitMq
+      Messaging__RabbitMq__Host: rabbitmq
+      Messaging__RabbitMq__User: "${RABBITMQ_USER:-paylink}"
+      Messaging__RabbitMq__Password: "${RABBITMQ_PASSWORD:-PayLink_Rabbit_Dev1}"
+      Reconciliation__SettlementFolder: /data/settlements
+    volumes:
+      - ./sample-data/settlements:/data/settlements:ro
+    depends_on:
+      paylink-api:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
