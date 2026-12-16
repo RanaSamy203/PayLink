@@ -1,14 +1,15 @@
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using PayLink.Api;
+using PayLink.Api.Modules.BillerIntegration;
+using PayLink.Api.Modules.BillerIntegration.Adapters.AquaCo;
+using PayLink.Api.Modules.BillerIntegration.Adapters.ElectroCo;
+using PayLink.Api.Modules.BillerIntegration.Adapters.TopUpNet;
 using PayLink.Api.Modules.Catalog;
+using PayLink.Api.Modules.Finance;
 using PayLink.Api.Modules.Payments.Infrastructure.Persistence;
 using PayLink.Infrastructure.Messaging;
 using PayLink.Infrastructure.Persistence;
-using PayLink.Api.Modules.BillerIntegration;
-using PayLink.Api.Modules.BillerIntegration.Adapters.ElectroCo;
-using PayLink.Api.Modules.BillerIntegration.Adapters.AquaCo;
-using PayLink.Api.Modules.BillerIntegration.Adapters.TopUpNet;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -29,6 +30,7 @@ builder.Services.AddSwaggerGen();
 builder.Services.AddHealthChecks().AddCheck<SqlServerHealthCheck>("sqlserver");
 builder.Services.AddEventBus(builder.Configuration);
 builder.Services.AddCatalogModule(builder.Configuration);
+builder.Services.AddFinanceModule(builder.Configuration);
 
 // Payments uses the same database as the other modules ("Default" connection string).
 // The fallback keeps the old local setting for a machine that has no ConnectionStrings:Default.
@@ -37,8 +39,9 @@ builder.Services.AddDbContext<PaymentDbContext>(options =>
 
 var app = builder.Build();
 
-// Catalog runs first: it creates the database if it does not exist. Then the Payments EF migrations are applied.
+// Catalog runs first: it creates the database if it does not exist. Then Finance and the Payments EF migrations are applied.
 await app.MigrateCatalogAsync();
+await app.MigrateFinanceAsync();
 if (!string.IsNullOrWhiteSpace(connectionString))
 {
     using var scope = app.Services.CreateScope();
@@ -51,6 +54,7 @@ app.UseSwaggerUI();
 app.MapGet("/", () => "Hello World!");
 app.MapHealthChecks("/health");
 app.MapCatalogEndpoints();
+app.MapFinanceEndpoints();
 
 if (app.Environment.IsDevelopment())
 {
