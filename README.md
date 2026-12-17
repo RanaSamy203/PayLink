@@ -66,7 +66,7 @@ The last command fails if any file is not formatted. Run `dotnet format PayLink.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every push and on pull requests to `main`, in two jobs:
+`.github/workflows/ci.yml` runs on every push and on pull requests to `main`, in three jobs:
 
 1. **build-and-test:** restore, format check, build, and tests.
 2. **docker-smoke-test:** builds the images, starts the whole stack from a clean checkout, checks the health of every service, sends a sample payment event and checks that notifications are created, runs a reconciliation, then stops the containers.

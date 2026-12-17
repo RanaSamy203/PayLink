@@ -27,7 +27,7 @@ public sealed class PaymentEventSubscriber(IEventBus bus, IServiceScopeFactory s
     }
 }
 
-/// <summary>Command-style retry loop: every few seconds it retries the messages that are due.</summary>
+/// <summary>Background loop: every few seconds it retries the messages whose retry time has come.</summary>
 public sealed class NotificationRetryService(IServiceScopeFactory scopes, IOptions<NotificationOptions> options, ILogger<NotificationRetryService> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

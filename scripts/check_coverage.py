@@ -16,25 +16,24 @@ def main() -> int:
         print(f"No coverage.cobertura.xml was found under {folder}")
         return 1
 
-    # One entry per (file, line number); the best hit count wins if a line appears several times.
-    hits: dict[tuple[str, int], int] = {}
-    per_package: dict[str, list[int]] = {}
+    # One entry per (assembly, file, line number); the best hit count wins if a line appears several times.
+    hits: dict[tuple[str, str, int], int] = {}
     for path in files:
-        for cls in ET.parse(path).getroot().iter("class"):
-            filename = cls.get("filename", "")
-            for line in cls.iter("line"):
-                key = (filename, int(line.get("number", "0")))
-                hits[key] = max(hits.get(key, 0), int(line.get("hits", "0")))
+        for package in ET.parse(path).getroot().iter("package"):
+            assembly = package.get("name", "other")
+            for cls in package.iter("class"):
+                filename = cls.get("filename", "")
+                for line in cls.iter("line"):
+                    key = (assembly, filename, int(line.get("number", "0")))
+                    hits[key] = max(hits.get(key, 0), int(line.get("hits", "0")))
 
-    for (filename, _), count in hits.items():
-        part = filename.replace("\\", "/")
-        marker = "src/"
-        name = part.split(marker, 1)[1].split("/", 1)[0] if marker in part else "other"
-        total = per_package.setdefault(name, [0, 0])
+    per_assembly: dict[str, list[int]] = {}
+    for (assembly, _, _), count in hits.items():
+        total = per_assembly.setdefault(assembly, [0, 0])
         total[1] += 1
         total[0] += 1 if count > 0 else 0
 
-    for name, (covered, total) in sorted(per_package.items()):
+    for name, (covered, total) in sorted(per_assembly.items()):
         print(f"  {name:<28} {covered:>5}/{total:<5} lines  {100 * covered / total:6.1f}%")
 
     covered = sum(1 for count in hits.values() if count > 0)

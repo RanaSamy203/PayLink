@@ -1,6 +1,6 @@
 # ADR 0002: How modules communicate
 
-Status: proposed (needs review by all three members). Date: 2026-12-12.
+Status: accepted (approved by the team in the pull request that contains this file). Date: 2026-12-12.
 
 ## Context
 Some calls need an answer now (Payment Processing needs the biller configuration to send a request).
