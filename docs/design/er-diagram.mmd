@@ -2,12 +2,16 @@
 config:
   layout: elk
 ---
-%% PayLink - ER Diagram (Phase 1)
+%% PayLink - ER Diagram (Phase 2: updated to match the code, see docs/adr/0003-data-ownership.md)
 %% Owner: Person 3 (Architecture and Data Design)
 %% Table names are the snake_case plural of the classes in domain-class.mmd.
 %% All money columns are decimal(14,2) (exact decimal). No float or real columns.
 %% "CHECK: A, B" on a column = a CHECK constraint in the migration that allows only those values.
 %% Every time is stored as timestamp with time zone; the business day is Africa/Cairo.
+%% Phase 2 changes (owner of the Notifications and Reconciliation tables: Member 3):
+%% - no foreign keys between services: notifications.payment_id, reconciliation_differences.payment_reference and settlement_files.biller_code are plain values
+%% - new tables reconciliation_payments (copy of payments built from events) and processed_events (duplicate-event guard)
+%% - new column reconciliation_reports.error_message
 erDiagram
 
   %% ===================== Accounts and Wallet =====================
@@ -235,7 +239,7 @@ erDiagram
   }
   notifications {
     uuid id PK
-    uuid payment_id FK "nullable"
+    uuid payment_id "nullable, no FK"
     varchar template_code FK
     varchar channel "CHECK: SMS, EMAIL, PUSH"
     varchar event "CHECK: COMPLETED, FAILED, PROCESSING"
@@ -250,8 +254,8 @@ erDiagram
   %% ===================== Reconciliation =====================
   settlement_files {
     uuid id PK
-    uuid biller_id FK
-    date settlement_date "UK with biller_id"
+    varchar biller_code "no FK"
+    date settlement_date "UK with biller_code"
     varchar file_name
     timestamp received_at
   }
@@ -270,16 +274,30 @@ erDiagram
     varchar status "CHECK: COMPLETE, INCOMPLETE"
     int matched_count
     int difference_count
+    varchar error_message "set when INCOMPLETE"
     timestamp created_at
   }
   reconciliation_differences {
     uuid id PK
     uuid report_id FK
-    uuid payment_id FK "nullable"
+    varchar payment_reference "nullable, no FK"
     uuid settlement_record_id FK "nullable"
     varchar type "CHECK: MISSING_AT_PAYLINK, MISSING_AT_BILLER, AMOUNT_MISMATCH, STATUS_MISMATCH"
     varchar details
     boolean resolved
+  }
+  reconciliation_payments {
+    varchar reference PK
+    varchar biller_code
+    decimal amount "14,2"
+    varchar status "CHECK: COMPLETED, FAILED, UNKNOWN"
+    date payment_date "business day, Africa/Cairo"
+    timestamp last_event_at
+  }
+  processed_events {
+    varchar consumer PK "notifications or reconciliation"
+    uuid event_id PK
+    timestamp processed_at
   }
 
   %% ===================== Shared =====================
@@ -338,14 +356,11 @@ erDiagram
   customers ||--o{ refund_requests : "requests"
   staff_users |o--o{ refund_requests : "approves"
 
-  payments |o--o{ notifications : "triggers"
   message_templates ||--o{ notifications : "uses"
 
-  billers ||--o{ settlement_files : "sends"
   settlement_files ||--o{ settlement_records : "contains"
   settlement_files ||--|| reconciliation_reports : "produces"
   reconciliation_reports ||--o{ reconciliation_differences : "lists"
-  payments |o--o{ reconciliation_differences : "flagged in"
   settlement_records |o--o{ reconciliation_differences : "flagged in"
 
   staff_users |o--o{ system_settings : "edits"
