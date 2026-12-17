@@ -15,6 +15,209 @@ namespace PayLink.Tests.Payments;
 public sealed class PaymentFlowTests
 {
     [Fact]
+    public async Task Inquiry_SuccessMapsBillerResultAndFee()
+    {
+        await using var db = CreateDb();
+        var clock = new ManualClock(new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var catalog = new FakeCatalog(CreateService());
+        var adapter = new FakeAdapter(BillerPaymentResult.Success("BILLER-1"));
+        var service = CreateService(db, catalog, new RecordingWallet(success: true),
+            new FakeFactory(adapter), new RecordingEventBus(), clock);
+
+        var result = await service.InquireAsync(new BillInquiryRequest(
+            catalog.Service.ServiceId, Guid.NewGuid(), "123456"));
+        var json = System.Text.Json.JsonSerializer.Serialize(result);
+
+        Assert.Contains("\"amount\":100", json);
+        Assert.Contains("\"fee\":2", json);
+        Assert.Contains("\"total\":102", json);
+        Assert.Contains("\"customerLabel\":\"Test\"", json);
+        Assert.Contains("\"status\":\"Found\"", json);
+    }
+
+    [Theory]
+    [InlineData("not-a-meter", "Meter number is not valid.")]
+    [InlineData("", "Meter number is not valid.")]
+    public async Task Inquiry_InvalidMeterAccount_IsRejected(string accountRef, string expected)
+    {
+        await using var db = CreateDb();
+        var clock = new ManualClock(new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var catalog = new FakeCatalog(CreateService());
+        var service = CreateService(db, catalog, new RecordingWallet(success: true),
+            new FakeFactory(new FakeAdapter(BillerPaymentResult.Success("BILLER-1"))),
+            new RecordingEventBus(), clock);
+
+        var ex = await Assert.ThrowsAsync<PaymentException>(() => service.InquireAsync(
+            new BillInquiryRequest(catalog.Service.ServiceId, Guid.NewGuid(), accountRef)));
+
+        Assert.Equal(400, ex.StatusCode);
+        Assert.Equal(expected, ex.Message);
+    }
+
+    [Fact]
+    public async Task Inquiry_UnknownService_IsNotFound()
+    {
+        await using var db = CreateDb();
+        var clock = new ManualClock(new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var catalog = new FakeCatalog(CreateService());
+        var service = CreateService(db, catalog, new RecordingWallet(success: true),
+            new FakeFactory(new FakeAdapter(BillerPaymentResult.Success("BILLER-1"))),
+            new RecordingEventBus(), clock);
+
+        var ex = await Assert.ThrowsAsync<PaymentException>(() => service.InquireAsync(
+            new BillInquiryRequest(Guid.NewGuid(), Guid.NewGuid(), "123456")));
+
+        Assert.Equal(404, ex.StatusCode);
+        Assert.Equal("The selected biller service is not available.", ex.Message);
+    }
+
+    [Fact]
+    public async Task Inquiry_TimedOutAndNotFoundAreMapped()
+    {
+        await using var db = CreateDb();
+        var clock = new ManualClock(new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var timedCatalog = new FakeCatalog(CreateService());
+        var timedAdapter = new StubbedBillerAdapter(
+            new BillerInquiryResult(false, 0m, null, null, null, true));
+        var timed = CreateService(db, timedCatalog, new RecordingWallet(success: true),
+            new FakeFactory(timedAdapter), new RecordingEventBus(), clock);
+
+        var timeout = await Assert.ThrowsAsync<PaymentException>(() => timed.InquireAsync(
+            new BillInquiryRequest(timedCatalog.Service.ServiceId, Guid.NewGuid(), "123456")));
+        Assert.Equal(504, timeout.StatusCode);
+        Assert.Equal("The biller timed out.", timeout.Message);
+
+        var missingAdapter = new StubbedBillerAdapter(
+            new BillerInquiryResult(false, 0m, null, null, "Meter was not found."));
+        var missing = CreateService(db, timedCatalog, new RecordingWallet(success: true),
+            new FakeFactory(missingAdapter), new RecordingEventBus(), clock);
+        var notFound = await Assert.ThrowsAsync<PaymentException>(() => missing.InquireAsync(
+            new BillInquiryRequest(timedCatalog.Service.ServiceId, Guid.NewGuid(), "123456")));
+        Assert.Equal(404, notFound.StatusCode);
+        Assert.Equal("Meter was not found.", notFound.Message);
+    }
+
+    [Fact]
+    public async Task Inquiry_ServiceWithoutInquiry_IsRejected()
+    {
+        await using var db = CreateDb();
+        var clock = new ManualClock(new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var catalog = new FakeCatalog(CreateService(supportsInquiry: false));
+        var service = CreateService(db, catalog, new RecordingWallet(success: true),
+            new FakeFactory(new FakeAdapter(BillerPaymentResult.Success("BILLER-1"))),
+            new RecordingEventBus(), clock);
+
+        var ex = await Assert.ThrowsAsync<PaymentException>(() => service.InquireAsync(
+            new BillInquiryRequest(catalog.Service.ServiceId, Guid.NewGuid(), "123456")));
+
+        Assert.Equal(400, ex.StatusCode);
+        Assert.Equal("This service does not support inquiry.", ex.Message);
+    }
+
+    [Fact]
+    public async Task Submit_InvalidRequest_IsRejected()
+    {
+        var cases = new[]
+        {
+            ("", 100m),
+            ("idem", 0m),
+            ("idem", 1.001m),
+            (new string('x', 129), 100m)
+        };
+
+        foreach (var (idempotencyKey, amount) in cases)
+        {
+            await using var db = CreateDb();
+            var clock = new ManualClock(new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero));
+            var catalog = new FakeCatalog(CreateService());
+            var service = CreateService(db, catalog, new RecordingWallet(success: true),
+                new FakeFactory(new FakeAdapter(BillerPaymentResult.Success("BILLER-1"))),
+                new RecordingEventBus(), clock);
+
+            await Assert.ThrowsAsync<PaymentException>(() => service.SubmitAsync(
+                new PaymentRequest(catalog.Service.ServiceId, Guid.NewGuid(), null, "123456", amount, idempotencyKey)));
+        }
+    }
+
+    [Fact]
+    public async Task Submit_SuccessfulBillerCompletesPaymentAndPublishesEvent()
+    {
+        await using var db = CreateDb();
+        var clock = new ManualClock(new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var catalog = new FakeCatalog(CreateService());
+        var wallet = new RecordingWallet(success: true);
+        var events = new RecordingEventBus();
+        var service = CreateService(db, catalog, wallet,
+            new FakeFactory(new FakeAdapter(BillerPaymentResult.Success("EC-1"))),
+            events, clock);
+
+        var result = await service.SubmitAsync(new PaymentRequest(
+            catalog.Service.ServiceId, Guid.NewGuid(), null, "123456", 100m, "success-idem"));
+
+        Assert.Equal(PaymentStatus.Completed, result.Payment.Status);
+        Assert.Equal("EC-1", result.Payment.BillerReference);
+        Assert.Contains(events.Events, e => e is PaymentCompletedEvent);
+    }
+
+    [Fact]
+    public async Task Submit_BillerDeclineRefundsAndPublishesFailure()
+    {
+        await using var db = CreateDb();
+        var clock = new ManualClock(new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var catalog = new FakeCatalog(CreateService());
+        var wallet = new RecordingWallet(success: true);
+        var events = new RecordingEventBus();
+        var service = CreateService(db, catalog, wallet,
+            new FakeFactory(new FakeAdapter(BillerPaymentResult.Declined("Provider declined"))),
+            events, clock);
+
+        var result = await service.SubmitAsync(new PaymentRequest(
+            catalog.Service.ServiceId, Guid.NewGuid(), null, "123456", 100m, "decline-idem"));
+
+        Assert.Equal(PaymentStatus.Refunded, result.Payment.Status);
+        Assert.Equal("Provider declined", result.Payment.FailureReason);
+        Assert.Contains(events.Events, e => e is PaymentFailedEvent);
+    }
+
+    [Fact]
+    public async Task Submit_BillerExceptionMapsToUnknownAndSchedulesRetry()
+    {
+        await using var db = CreateDb();
+        var clock = new ManualClock(new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var catalog = new FakeCatalog(CreateService());
+        var events = new RecordingEventBus();
+        var service = CreateService(db, catalog, new RecordingWallet(success: true),
+            new FakeFactory(new ThrowingAdapter()), events, clock);
+
+        var result = await service.SubmitAsync(new PaymentRequest(
+            catalog.Service.ServiceId, Guid.NewGuid(), null, "123456", 100m, "timeout-idem"));
+
+        Assert.Equal(PaymentStatus.Unknown, result.Payment.Status);
+        Assert.NotNull(result.Payment.NextRetryAt);
+        Assert.Contains(events.Events, e => e is PaymentUnknownEvent);
+    }
+
+    [Fact]
+    public async Task Submit_IdempotencyKeyReuseWithDifferentData_IsConflict()
+    {
+        await using var db = CreateDb();
+        var clock = new ManualClock(new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var catalog = new FakeCatalog(CreateService());
+        var customerId = Guid.NewGuid();
+        var wallet = new RecordingWallet(success: false, rejectionReason: "funds");
+        var service = CreateService(db, catalog, wallet,
+            new FakeFactory(new FakeAdapter(BillerPaymentResult.Success("BILLER-1"))),
+            new RecordingEventBus(), clock);
+        var first = new PaymentRequest(catalog.Service.ServiceId, customerId, null, "123456", 100m, "shared-key");
+
+        await service.SubmitAsync(first);
+        var conflict = new PaymentRequest(catalog.Service.ServiceId, customerId, null, "123456", 50m, "shared-key");
+        var ex = await Assert.ThrowsAsync<PaymentException>(() => service.SubmitAsync(conflict));
+
+        Assert.Equal(409, ex.StatusCode);
+    }
+
+    [Fact]
     public async Task HardCase1_SamePaymentTwice_Sequential_ReplaysRejectedPayment()
     {
         await using var db = CreateDb();
@@ -121,7 +324,7 @@ public sealed class PaymentFlowTests
     }
 
     private static BillerServiceInfo CreateService(
-        decimal minAmount = 1m, decimal maxAmount = 1000m) => new(
+        decimal minAmount = 1m, decimal maxAmount = 1000m, bool supportsInquiry = true) => new(
             Guid.Parse("C1000000-0000-0000-0000-000000000001"),
             "Test",
             Guid.NewGuid(),
@@ -132,7 +335,7 @@ public sealed class PaymentFlowTests
             ServiceCategory.Electricity,
             minAmount,
             maxAmount,
-            true,
+            supportsInquiry,
             null,
             [new InputFieldInfo("meter_number", "Meter number", @"^[0-9]{6,12}$", true)]);
 
@@ -202,6 +405,24 @@ public sealed class PaymentFlowTests
             PayCalls++;
             return Task.FromResult(result);
         }
+    }
+
+    private sealed class StubbedBillerAdapter(BillerInquiryResult inquiry) : IBillerAdapter
+    {
+        public string BillerCode => "ElectroCo";
+        public Task<BillerInquiryResult> InquireAsync(BillerInquiryRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(inquiry);
+        public Task<BillerPaymentResult> PayAsync(BillerPaymentRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(BillerPaymentResult.Success("stub"));
+    }
+
+    private sealed class ThrowingAdapter : IBillerAdapter
+    {
+        public string BillerCode => "ElectroCo";
+        public Task<BillerInquiryResult> InquireAsync(BillerInquiryRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new BillerInquiryResult(true, 100m, "Test", "I-1", null));
+        public Task<BillerPaymentResult> PayAsync(BillerPaymentRequest request, CancellationToken cancellationToken = default) =>
+            throw new HttpRequestException("Biller unavailable");
     }
 
     private sealed class FakeFactory(IBillerAdapter adapter) : IBillerAdapterFactory

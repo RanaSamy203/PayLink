@@ -40,7 +40,7 @@ PayLink.Api                                                                     
   PayLink.Api.Modules.Payments.Domain.States.FailedState                            100%
   PayLink.Api.Modules.Payments.Domain.States.FundsHeldState                         100%
   PayLink.Api.Modules.Payments.Domain.States.InitiatedState                         100%
-  PayLink.Api.Modules.Payments.Domain.States.PaymentState                          87.5%
+  PayLink.Api.Modules.Payments.Domain.States.PaymentState                           87.5%
   PayLink.Api.Modules.Payments.Domain.States.PaymentStateFactory                    100%
   PayLink.Api.Modules.Payments.Domain.States.RefundedState                          100%
   PayLink.Api.Modules.Payments.Domain.States.RejectedState                          100%
@@ -50,7 +50,7 @@ PayLink.Api                                                                     
   PayLink.Api.Modules.Payments.Fraud.FraudChain                                     100%
   PayLink.Api.Modules.Payments.Fraud.FraudChainFactory                              100%
   PayLink.Api.Modules.Payments.Fraud.FraudContext                                   100%
-  PayLink.Api.Modules.Payments.Fraud.FraudResult                                    100%
+  PayLink.Api.Modules.Payments.Fraud.FraudResult                                      100%
   PayLink.Api.Modules.Payments.Fraud.FraudRule                                      100%
   PayLink.Api.Modules.Payments.Fraud.ServiceAmountRule                              100%
   PayLink.Api.Modules.Payments.Fraud.VelocityRule                                    50%

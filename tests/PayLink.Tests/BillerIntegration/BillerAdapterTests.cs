@@ -12,6 +12,58 @@ namespace PayLink.Tests.BillerIntegration;
 
 public sealed class BillerAdapterTests
 {
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound, "Meter was not found.")]
+    [InlineData(HttpStatusCode.BadRequest, "{\"code\":\"EC-400\",\"message\":\"bad request\"}")]
+    [InlineData(HttpStatusCode.InternalServerError, "{\"code\":\"EC-500\",\"message\":\"outage\"}")]
+    public async Task ElectroCo_InquiryMapsErrorResponses(HttpStatusCode statusCode, string body)
+    {
+        var handler = new RecordingHandler(_ => Task.FromResult(new HttpResponseMessage(statusCode)
+        {
+            Content = new StringContent(body)
+        }));
+        var adapter = new ElectroCoAdapter(new HttpClient(handler),
+            Options.Create(new BillerOptions()));
+
+        var result = await adapter.InquireAsync(new BillerInquiryRequest(
+            "123456", "http://electroco-mock:8080", 10));
+
+        Assert.False(result.Found);
+        Assert.False(result.IsTimedOut);
+        Assert.False(string.IsNullOrWhiteSpace(result.Message));
+    }
+
+    [Fact]
+    public async Task ElectroCo_InquiryTimeoutMapsToTimedOut()
+    {
+        var handler = new RecordingHandler(_ => throw new TaskCanceledException());
+        var adapter = new ElectroCoAdapter(new HttpClient(handler),
+            Options.Create(new BillerOptions()));
+
+        var result = await adapter.InquireAsync(new BillerInquiryRequest(
+            "123456", "http://electroco-mock:8080", 1));
+
+        Assert.True(result.IsTimedOut);
+        Assert.False(result.Found);
+    }
+
+    [Fact]
+    public async Task ElectroCo_InquiryMalformedResponseMapsToMalformed()
+    {
+        var handler = new RecordingHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("{}")
+        }));
+        var adapter = new ElectroCoAdapter(new HttpClient(handler),
+            Options.Create(new BillerOptions()));
+
+        var result = await adapter.InquireAsync(new BillerInquiryRequest(
+            "123456", "http://electroco-mock:8080", 10));
+
+        Assert.False(result.Found);
+        Assert.Equal("Malformed biller response.", result.Message);
+    }
+
     [Fact]
     public async Task ElectroCo_InquiryUsesV1MeterRefContractAndMapsSnakeCaseResponse()
     {
@@ -153,6 +205,68 @@ public sealed class BillerAdapterTests
     }
 
     [Theory]
+    [InlineData(HttpStatusCode.NotFound, "Meter was not found.")]
+    [InlineData(HttpStatusCode.InternalServerError, "biller unavailable")]
+    public async Task AquaCo_InquiryMapsErrorResponses(HttpStatusCode statusCode, string body)
+    {
+        var handler = new RecordingHandler(_ => Task.FromResult(new HttpResponseMessage(statusCode)
+        {
+            Content = new StringContent(body)
+        }));
+        var adapter = new AquaCoAdapter(new HttpClient(handler),
+            Options.Create(new BillerOptions()));
+
+        var result = await adapter.InquireAsync(new BillerInquiryRequest(
+            "200001", "http://aquaco-mock:8080", 10));
+
+        Assert.False(result.Found);
+        Assert.False(string.IsNullOrWhiteSpace(result.Message));
+    }
+
+    [Fact]
+    public async Task AquaCo_InquirySuccessAndMalformedResponseMap()
+    {
+        var successHandler = new RecordingHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                "<InquiryResponse><OutstandingPiasters>12550</OutstandingPiasters><CustomerLabel>Omar Ali</CustomerLabel><InquiryRef>AQ-1</InquiryRef></InquiryResponse>",
+                Encoding.UTF8,
+                "application/xml")
+        }));
+        var successAdapter = new AquaCoAdapter(new HttpClient(successHandler),
+            Options.Create(new BillerOptions()));
+        var success = await successAdapter.InquireAsync(new BillerInquiryRequest(
+            "200001", "http://aquaco-mock:8080", 10));
+        Assert.True(success.Found);
+        Assert.Equal(125.50m, success.Amount);
+        Assert.Equal("Omar Ali", success.CustomerLabel);
+
+        var malformedHandler = new RecordingHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("<broken>")
+        }));
+        var malformedAdapter = new AquaCoAdapter(new HttpClient(malformedHandler),
+            Options.Create(new BillerOptions()));
+        var malformed = await malformedAdapter.InquireAsync(new BillerInquiryRequest(
+            "200001", "http://aquaco-mock:8080", 10));
+        Assert.False(malformed.Found);
+        Assert.Equal("Malformed biller response.", malformed.Message);
+    }
+
+    [Fact]
+    public async Task AquaCo_InquiryTimeoutMapsToTimedOut()
+    {
+        var handler = new RecordingHandler(_ => throw new TaskCanceledException());
+        var adapter = new AquaCoAdapter(new HttpClient(handler),
+            Options.Create(new BillerOptions()));
+
+        var result = await adapter.InquireAsync(new BillerInquiryRequest(
+            "200001", "http://aquaco-mock:8080", 1));
+
+        Assert.True(result.IsTimedOut);
+    }
+
+    [Theory]
     [InlineData("Accepted", BillerPaymentOutcome.Pending)]
     [InlineData("Paid", BillerPaymentOutcome.Success)]
     [InlineData("Failed", BillerPaymentOutcome.Declined)]
@@ -172,6 +286,61 @@ public sealed class BillerAdapterTests
             "http://paylink-api:8080/api/callbacks/topupnet"));
 
         Assert.Equal(expected, result.Outcome);
+    }
+
+    [Fact]
+    public async Task TopUpNet_InquiryIsNotSupported()
+    {
+        var adapter = new TopUpNetAdapter(new HttpClient(new RecordingHandler(_ =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)))),
+            Options.Create(new BillerOptions()));
+
+        await Assert.ThrowsAsync<NotSupportedException>(() => adapter.InquireAsync(
+            new BillerInquiryRequest("01012345678", "http://topupnet-mock:8080", 10)));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, "Declined")]
+    [InlineData(HttpStatusCode.InternalServerError, "TimedOut")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "TimedOut")]
+    public async Task TopUpNet_MapsHttpErrorResponses(HttpStatusCode statusCode, string outcome)
+    {
+        var handler = new RecordingHandler(_ => Task.FromResult(new HttpResponseMessage(statusCode)
+        {
+            Content = new StringContent("""{"message":"provider error"}""")
+        }));
+        var adapter = new TopUpNetAdapter(new HttpClient(handler),
+            Options.Create(new BillerOptions()));
+
+        var result = await adapter.PayAsync(new BillerPaymentRequest(
+            "PL-1", "01012345678", 100m, "http://topupnet-mock:8080", 10));
+
+        Assert.Equal(outcome, result.Outcome.ToString());
+    }
+
+    [Fact]
+    public async Task TopUpNet_MalformedResponseTimesOutAndUnknownStatusPendings()
+    {
+        var malformedHandler = new RecordingHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("{")
+        }));
+        var malformed = new TopUpNetAdapter(new HttpClient(malformedHandler),
+            Options.Create(new BillerOptions()));
+        var malformedResult = await malformed.PayAsync(new BillerPaymentRequest(
+            "PL-1", "01012345678", 100m, "http://topupnet-mock:8080", 10));
+        Assert.True(malformedResult.IsTimedOut);
+
+        var unknownHandler = new RecordingHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{"status":"Unexpected","providerReference":"TU-X"}""")
+        }));
+        var unknown = new TopUpNetAdapter(new HttpClient(unknownHandler),
+            Options.Create(new BillerOptions()));
+        var unknownResult = await unknown.PayAsync(new BillerPaymentRequest(
+            "PL-1", "01012345678", 100m, "http://topupnet-mock:8080", 10));
+        Assert.True(unknownResult.IsPending);
+        Assert.Equal("TU-X", unknownResult.BillerReference);
     }
 
     [Fact]
