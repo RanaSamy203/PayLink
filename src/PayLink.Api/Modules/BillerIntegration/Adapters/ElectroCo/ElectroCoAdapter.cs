@@ -14,8 +14,8 @@ public sealed class ElectroCoAdapter(HttpClient httpClient, IOptions<BillerOptio
     public async Task<BillerInquiryResult> InquireAsync(BillerInquiryRequest request, CancellationToken cancellationToken = default)
     {
         var response = await BillerHttp.PostJsonAsync(
-            httpClient, $"{request.BaseUrl.TrimEnd('/')}/api/v2/inquiries",
-            new { meterRef = request.BillAccountRef },
+            httpClient, $"{request.BaseUrl.TrimEnd('/')}/api/v1/inquiries",
+            new { meter_ref = request.BillAccountRef },
             "X-ElectroCo-KeyId", "X-ElectroCo-Signature",
             options.Value.ElectroCo, request.Timeout, cancellationToken);
 
@@ -30,12 +30,12 @@ public sealed class ElectroCoAdapter(HttpClient httpClient, IOptions<BillerOptio
         {
             using var document = JsonDocument.Parse(response.Body);
             var root = document.RootElement;
-            var piasters = root.GetProperty("outstandingPiasters").GetInt64();
+            var amountPounds = root.GetProperty("amount_pounds").GetDecimal();
             return new BillerInquiryResult(
                 true,
-                decimal.Divide(piasters, 100m),
-                root.TryGetProperty("customerLabel", out var label) ? label.GetString() : null,
-                root.TryGetProperty("inquiryRef", out var reference) ? reference.GetString() : null,
+                amountPounds,
+                root.TryGetProperty("customer_name", out var label) ? label.GetString() : null,
+                root.TryGetProperty("meter_ref", out var reference) ? reference.GetString() : null,
                 null);
         }
         catch

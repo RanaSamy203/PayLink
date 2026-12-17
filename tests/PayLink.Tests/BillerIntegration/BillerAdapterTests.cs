@@ -13,6 +13,42 @@ namespace PayLink.Tests.BillerIntegration;
 public sealed class BillerAdapterTests
 {
     [Fact]
+    public async Task ElectroCo_InquiryUsesV1MeterRefContractAndMapsSnakeCaseResponse()
+    {
+        string? body = null;
+        string? url = null;
+        var handler = new RecordingHandler(async request =>
+        {
+            url = request.RequestUri?.ToString();
+            body = await request.Content!.ReadAsStringAsync();
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"meter_ref":"123456","customer_name":"Sara Hassan","amount_pounds":350,"status":"Outstanding"}""")
+            };
+        });
+        var adapter = new ElectroCoAdapter(new HttpClient(handler),
+            Options.Create(new BillerOptions
+            {
+                ElectroCo = new BillerCredentials
+                {
+                    KeyId = "paylink-dev",
+                    Secret = "test-secret"
+                }
+            }));
+
+        var result = await adapter.InquireAsync(new BillerInquiryRequest(
+            "123456", "http://electroco-mock:8080", 10));
+
+        Assert.Equal("http://electroco-mock:8080/api/v1/inquiries", url);
+        Assert.Contains("\"meter_ref\":\"123456\"", body);
+        Assert.True(result.Found);
+        Assert.Equal(350m, result.Amount);
+        Assert.Equal("Sara Hassan", result.CustomerLabel);
+        Assert.Equal("123456", result.InquiryRef);
+    }
+
+    [Fact]
     public async Task ElectroCo_ConvertsPoundsToPiastersAndSignsRawBody()
     {
         string? body = null;
