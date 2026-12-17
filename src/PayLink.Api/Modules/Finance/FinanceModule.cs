@@ -19,6 +19,8 @@ public static class FinanceModule
         services.AddScoped<WalletService>();
         services.AddScoped<IWallet>(p => p.GetRequiredService<WalletService>());
         services.AddScoped<IFeeCalculator, FeeCalculator>();
+        services.AddScoped<AuditLogRepository>();
+        services.AddHostedService<AuditLogSubscriber>();
         return services;
     }
 

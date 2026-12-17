@@ -11,7 +11,11 @@ public sealed class FinanceDbContext(DbContextOptions<FinanceDbContext> options)
     public DbSet<Customer> Customers => Set<Customer>();
     public DbSet<Agent> Agents => Set<Agent>();
     public DbSet<LedgerEntry> LedgerEntries => Set<LedgerEntry>();
+    public DbSet<FinancialTransaction> Transactions => Set<FinancialTransaction>();
     public DbSet<Hold> Holds => Set<Hold>();
+    public DbSet<FraudVelocityState> FraudVelocityStates => Set<FraudVelocityState>();
+    public DbSet<FraudPaymentAttempt> FraudPaymentAttempts => Set<FraudPaymentAttempt>();
+    public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<FeeRule> FeeRules => Set<FeeRule>();
     public DbSet<FeeTier> FeeTiers => Set<FeeTier>();
     public DbSet<Promotion> Promotions => Set<Promotion>();
@@ -41,10 +45,37 @@ public sealed class FinanceDbContext(DbContextOptions<FinanceDbContext> options)
             e.Property(x => x.Bucket).HasConversion(new UpperSnakeEnumConverter<Bucket>());
             e.Property(x => x.EntryType).HasConversion(new UpperSnakeEnumConverter<EntryType>());
         });
+        modelBuilder.Entity<FinancialTransaction>(e =>
+        {
+            e.ToTable("transactions");
+            e.Property(x => x.Type).HasConversion(new UpperSnakeEnumConverter<FinancialTransactionType>());
+            e.HasIndex(x => x.OperationKey).IsUnique();
+        });
         modelBuilder.Entity<Hold>(e =>
         {
             e.ToTable("holds");
             e.Property(x => x.Status).HasConversion(new UpperSnakeEnumConverter<HoldStatus>());
+            e.Property(x => x.Status).IsConcurrencyToken();
+        });
+        modelBuilder.Entity<FraudVelocityState>(e =>
+        {
+            e.ToTable("fraud_velocity_states");
+            e.HasKey(x => x.CustomerId);
+        });
+        modelBuilder.Entity<FraudPaymentAttempt>(e =>
+        {
+            e.ToTable("fraud_payment_attempts");
+            e.HasIndex(x => x.PaymentId).IsUnique();
+            e.HasIndex(x => new { x.CustomerId, x.AttemptedAt });
+        });
+        modelBuilder.Entity<AuditLog>(e =>
+        {
+            e.ToTable("audit_logs");
+            e.HasIndex(x => x.EventId).IsUnique();
+            e.Property(x => x.Action).HasMaxLength(100);
+            e.Property(x => x.EntityType).HasMaxLength(100);
+            e.Property(x => x.Details).HasMaxLength(1000);
+            e.Property(x => x.Reason).HasMaxLength(1000);
         });
         modelBuilder.Entity<FeeRule>(e =>
         {
@@ -67,7 +98,11 @@ public sealed class FinanceDbContext(DbContextOptions<FinanceDbContext> options)
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())
         {
-            entity.FindProperty("Id")!.ValueGenerated = Microsoft.EntityFrameworkCore.Metadata.ValueGenerated.Never;
+            var id = entity.FindProperty("Id");
+            if (id is not null)
+            {
+                id.ValueGenerated = Microsoft.EntityFrameworkCore.Metadata.ValueGenerated.Never;
+            }
         }
     }
 }

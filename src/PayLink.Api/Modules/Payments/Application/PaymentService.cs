@@ -1,0 +1,251 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using PayLink.Api.Modules.BillerIntegration;
+using PayLink.Api.Modules.BillerIntegration.Contracts;
+using PayLink.Api.Modules.Finance;
+using PayLink.Api.Modules.Payments.Domain;
+using PayLink.Api.Modules.Payments.Infrastructure.Persistence;
+using PayLink.Contracts;
+
+namespace PayLink.Api.Modules.Payments.Application;
+
+public sealed record InquiryRequest(Guid ServiceId, string BillAccountRef);
+public sealed record ExecutePaymentRequest(
+    Guid CustomerId,
+    Guid ServiceId,
+    string BillAccountRef,
+    decimal Amount,
+    string IdempotencyKey,
+    Guid? AgentId = null,
+    Guid? InquiryId = null,
+    string? InquiryReference = null);
+
+public sealed class PaymentService(
+    PaymentDbContext payments,
+    FinanceDbContext finance,
+    IBillerCatalog catalog,
+    IWallet wallet,
+    IFeeCalculator fees,
+    BillerAdapterFactory adapters,
+    IEventBus bus,
+    TimeProvider clock)
+{
+    public async Task<BillerInquiryResult> InquireAsync(InquiryRequest request, CancellationToken ct = default)
+    {
+        var service = await catalog.GetServiceAsync(request.ServiceId, ct)
+            ?? throw new KeyNotFoundException("The biller service is not available.");
+        if (!service.SupportsInquiry)
+        {
+            throw new InvalidOperationException("This service does not support bill inquiry.");
+        }
+
+        var adapter = adapters.GetAdapter(service);
+        return await adapter.InquireAsync(new BillerInquiryRequest
+        {
+            BillAccountRef = request.BillAccountRef.Trim(),
+            BillerCode = service.BillerCode
+        }, ct);
+    }
+
+    public async Task<Payment> ExecuteAsync(ExecutePaymentRequest request, CancellationToken ct = default)
+    {
+        if (request.Amount <= 0 || Money.Round(request.Amount) != request.Amount)
+        {
+            throw new ArgumentException("The payment amount must be positive with at most 2 decimals.");
+        }
+        if (string.IsNullOrWhiteSpace(request.IdempotencyKey) || request.IdempotencyKey.Length > 128)
+        {
+            throw new ArgumentException("A valid idempotency key is required.");
+        }
+        if (string.IsNullOrWhiteSpace(request.BillAccountRef))
+        {
+            throw new ArgumentException("A bill account reference is required.");
+        }
+
+        var hash = Hash(request);
+        var existing = await payments.Payments.AsTracking()
+            .SingleOrDefaultAsync(p => p.CustomerId == request.CustomerId && p.IdempotencyKey == request.IdempotencyKey, ct);
+        if (existing is not null)
+        {
+            if (!string.Equals(existing.RequestHash, hash, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("The idempotency key was used with a different request.");
+            }
+            return existing;
+        }
+
+        var customer = await finance.Customers.AsNoTracking()
+            .SingleOrDefaultAsync(c => c.Id == request.CustomerId, ct)
+            ?? throw new KeyNotFoundException("Customer not found.");
+
+        var service = await catalog.GetServiceAsync(request.ServiceId, ct)
+            ?? throw new KeyNotFoundException("The biller service is not available.");
+        var fee = await fees.CalculateAsync(service, request.Amount, ct);
+        var total = Money.Round(request.Amount + fee);
+        var reference = $"PL-{clock.GetUtcNow():yyyyMMdd}-{Guid.NewGuid():N}";
+        var payment = Payment.Create(reference, request.CustomerId, request.ServiceId, request.IdempotencyKey,
+            hash, request.BillAccountRef.Trim(), request.Amount, fee, total, clock.GetUtcNow(),
+            request.AgentId, request.InquiryId);
+
+        payments.Payments.Add(payment);
+        try
+        {
+            await payments.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException) when (await payments.Payments.AsNoTracking()
+            .AnyAsync(p => p.CustomerId == request.CustomerId && p.IdempotencyKey == request.IdempotencyKey, ct))
+        {
+            var repeated = await payments.Payments.AsTracking()
+                .SingleAsync(p => p.CustomerId == request.CustomerId && p.IdempotencyKey == request.IdempotencyKey, ct);
+            if (!string.Equals(repeated.RequestHash, hash, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("The idempotency key was used with a different request.");
+            }
+            return repeated;
+        }
+
+        var held = await wallet.HoldAsync(new HoldRequest(payment.Id, customer.Id, request.Amount, fee, request.AgentId), ct);
+        if (!held.Success)
+        {
+            payment.TransitionTo(PaymentStatus.Rejected, "PAYMENT_REJECTED", held.RejectionReason);
+            await payments.SaveChangesAsync(ct);
+            return payment;
+        }
+
+        payment.TransitionTo(PaymentStatus.FundsHeld, "FUNDS_HELD");
+        payment.TransitionTo(PaymentStatus.SentToBiller, "SENT_TO_BILLER");
+        await payments.SaveChangesAsync(ct);
+
+        try
+        {
+            var adapter = adapters.GetAdapter(service);
+            var result = await adapter.PayAsync(new BillerPaymentRequest
+            {
+                PaymentReference = payment.Reference,
+                BillAccountRef = payment.BillAccountRef,
+                Amount = payment.Amount,
+                InquiryReference = request.InquiryReference
+            }, ct);
+
+            payment.SetBillerReference(result.BillerReference);
+            if (result.IsSuccess)
+            {
+                await wallet.CompleteAsync(payment.Id, ct);
+                payment.TransitionTo(PaymentStatus.Completed, "PAYMENT_COMPLETED");
+                payment.ClearRetry();
+                await payments.SaveChangesAsync(ct);
+                await bus.PublishAsync(new PaymentCompletedEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,
+                    payment.Id, payment.Reference, customer.Id, customer.Phone, service.BillerCode,
+                    payment.Amount, payment.Fee), ct);
+            }
+            else if (result.IsPending)
+            {
+                payment.TransitionTo(PaymentStatus.Unknown, "BILLER_PENDING", "Biller outcome is pending.");
+                payment.ScheduleRetry(1, clock.GetUtcNow().AddMinutes(1));
+                await payments.SaveChangesAsync(ct);
+                await bus.PublishAsync(new PaymentUnknownEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,
+                    payment.Id, payment.Reference, customer.Id, customer.Phone, service.BillerCode, payment.Amount), ct);
+            }
+            else
+            {
+                await wallet.ReleaseAsync(payment.Id, result.FailureReason ?? "Payment failed", ct);
+                payment.TransitionTo(PaymentStatus.Failed, "PAYMENT_FAILED", result.FailureReason);
+                payment.ClearRetry();
+                await payments.SaveChangesAsync(ct);
+                await bus.PublishAsync(new PaymentFailedEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,
+                    payment.Id, payment.Reference, customer.Id, customer.Phone, service.BillerCode,
+                    payment.Amount, result.FailureReason ?? "Payment failed"), ct);
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            await MarkUnknownAsync(payment, customer, service, "Biller call timed out.", ct);
+        }
+        catch (HttpRequestException ex)
+        {
+            await MarkUnknownAsync(payment, customer, service, $"Biller call failed: {ex.Message}", ct);
+        }
+
+        return payment;
+    }
+
+    public async Task<Payment?> LookupAsync(string reference, CancellationToken ct = default) =>
+        await payments.Payments.AsNoTracking()
+            .Include(p => p.StatusChanges)
+            .SingleOrDefaultAsync(p => p.Reference == reference, ct);
+
+    public async Task BlockCustomerAsync(Guid customerId, Guid actorId, string reason, CancellationToken ct = default)
+    {
+        var customer = await finance.Customers.SingleAsync(c => c.Id == customerId, ct);
+        customer.Status = AccountStatus.Blocked;
+        await finance.SaveChangesAsync(ct);
+        await bus.PublishAsync(new AdminActionPerformedEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,
+            actorId, "ACCOUNT_BLOCKED", "customer", customerId, "account status=BLOCKED", reason), ct);
+    }
+
+    public async Task UnblockCustomerAsync(Guid customerId, Guid actorId, string reason, CancellationToken ct = default)
+    {
+        var customer = await finance.Customers.SingleAsync(c => c.Id == customerId, ct);
+        customer.Status = AccountStatus.Active;
+        await finance.SaveChangesAsync(ct);
+        await bus.PublishAsync(new AdminActionPerformedEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,
+            actorId, "ACCOUNT_UNBLOCKED", "customer", customerId, "account status=ACTIVE", reason), ct);
+    }
+
+    public async Task<Payment> RefundAsync(string reference, decimal amount, Guid actorId, string reason, CancellationToken ct = default)
+    {
+        var payment = await payments.Payments.SingleAsync(p => p.Reference == reference, ct);
+        if (payment.Status != PaymentStatus.Completed && payment.Status != PaymentStatus.Failed)
+        {
+            throw new InvalidOperationException("Only completed or failed payments are eligible for refund.");
+        }
+
+        var hold = await finance.Holds.AsNoTracking().SingleOrDefaultAsync(h => h.PaymentId == payment.Id, ct);
+        if (hold is null)
+        {
+            throw new InvalidOperationException("No corresponding wallet hold exists.");
+        }
+
+        var refunded = await finance.LedgerEntries
+            .Where(e => e.PaymentId == payment.Id && e.EntryType == EntryType.Refund)
+            .SumAsync(e => e.Amount, ct);
+        var refundable = payment.Total - Math.Abs(refunded);
+        if (amount <= 0 || Money.Round(amount) != amount || amount > refundable)
+        {
+            throw new ArgumentException("Refund amount is invalid or exceeds the refundable amount.");
+        }
+
+        await wallet.ReleaseAsync(payment.Id, $"Refund: {reason}", ct);
+        payment.TransitionTo(PaymentStatus.Refunded, "PAYMENT_REFUNDED", reason);
+        await payments.SaveChangesAsync(ct);
+        await bus.PublishAsync(new PaymentFailedEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,
+            payment.Id, payment.Reference, payment.CustomerId, "", "REFUND", amount, reason), ct);
+        return payment;
+    }
+
+    private async Task MarkUnknownAsync(Payment payment, Customer customer, BillerServiceInfo service, string reason, CancellationToken ct)
+    {
+        payment.TransitionTo(PaymentStatus.Unknown, "BILLER_TIMEOUT", reason);
+        payment.ScheduleRetry(Math.Max(1, payment.RetryCount + 1), clock.GetUtcNow().AddMinutes(payment.RetryCount == 0 ? 1 : payment.RetryCount == 1 ? 5 : 15));
+        await payments.SaveChangesAsync(ct);
+        await bus.PublishAsync(new PaymentUnknownEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,
+            payment.Id, payment.Reference, customer.Id, customer.Phone, service.BillerCode, payment.Amount), ct);
+    }
+
+    private static string Hash(ExecutePaymentRequest request)
+    {
+        var json = JsonSerializer.Serialize(new
+        {
+            request.CustomerId,
+            request.ServiceId,
+            request.BillAccountRef,
+            Amount = Money.Round(request.Amount),
+            request.AgentId,
+            request.InquiryId,
+            request.InquiryReference
+        });
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json))).ToLowerInvariant();
+    }
+}

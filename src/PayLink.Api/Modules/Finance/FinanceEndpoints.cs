@@ -46,7 +46,7 @@ public static class FinanceEndpoints
             Results.Ok(await wallet.GetBalanceAsync(walletId, ct)));
         wallets.MapGet("/{walletId:guid}/ledger", async (Guid walletId, FinanceDbContext db, CancellationToken ct) =>
             Results.Ok(await db.LedgerEntries.AsNoTracking().Where(e => e.WalletId == walletId).OrderByDescending(e => e.CreatedAt).ToListAsync(ct)));
-        wallets.MapPost("/{walletId:guid}/top-ups", async (Guid walletId, TopUpRequest r, WalletService service, FinanceDbContext db, CancellationToken ct) =>
+        wallets.MapPost("/{walletId:guid}/top-ups", async (Guid walletId, TopUpRequest r, HttpContext http, WalletService service, FinanceDbContext db, CancellationToken ct) =>
         {
             if (!await db.Wallets.AnyAsync(w => w.Id == walletId && w.Type != WalletType.PaylinkFees, ct))
             {
@@ -58,7 +58,8 @@ public static class FinanceEndpoints
                 return Results.BadRequest(new { error = "A positive amount (2 decimals) and an idempotency key are required." });
             }
 
-            await service.TopUpAsync(walletId, r.Amount, r.IdempotencyKey, ct);
+            _ = Guid.TryParse(http.Request.Headers["X-Actor-Id"].ToString(), out var actorId);
+            await service.TopUpAsync(walletId, r.Amount, r.IdempotencyKey, ct, actorId);
             return Results.Ok(await service.GetBalanceAsync(walletId, ct));
         });
         return app;
