@@ -1,6 +1,6 @@
 # ADR 0003: Who owns which data
 
-Status: proposed (needs review by all three members). Date: 2026-12-12.
+Status: accepted (approved by the team in the pull request that contains this file). Date: 2026-12-12.
 
 ## Context
 All modules use one SQL Server database. Without a rule, any module could write any table and the services could not be separated later.
@@ -18,7 +18,7 @@ Option C.
 | Owner | Tables |
 |---|---|
 | Accounts and Wallet (Member 1) | wallets, customers, agents, staff_users, verification_requests, ledger_entries, holds, top_ups, audit_logs |
-| Fees and Commissions (Member 1) | fee_rules, fee_tiers, promotions, commissions |
+| Fees and Commissions (Member 1) | fee_rules, fee_tiers, promotions, commissions, system_settings |
 | Payment Processing (Member 2) | payments, payment_status_changes, bill_inquiries, biller_calls, biller_callbacks, refund_requests |
 | Biller Catalog (Member 3) | billers, biller_services, service_input_fields |
 | Notifications (Member 3) | message_templates, notifications |
@@ -35,5 +35,5 @@ Rules:
 ## Consequences
 - Differences from `docs/design/er-diagram.mmd`: `notifications.payment_id` has no foreign key; `reconciliation_differences` uses
   `payment_reference` instead of `payment_id`; `settlement_files` uses `biller_code` instead of `biller_id`; new table `reconciliation_payments`,
-  new table `processed_events`, new column `reconciliation_reports.error_message`. The ER diagram must be updated.
+  new table `processed_events`, new column `reconciliation_reports.error_message`.
 - `biller_services.fee_rule_id` has no foreign key yet; the Fees module adds it in its own migration.
