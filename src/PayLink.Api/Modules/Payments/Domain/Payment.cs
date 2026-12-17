@@ -90,6 +90,28 @@ public sealed class Payment
         AddHistory(from, next, eventName, reason, now);
     }
 
+    public void SetBillerReference(string? billerReference)
+    {
+        BillerReference = billerReference;
+        UpdatedAt = DateTimeOffset.UtcNow;
+    }
+
+    public void ScheduleRetry(int retryCount, DateTimeOffset nextRetryAt)
+    {
+        if (retryCount < 1)
+            throw new ArgumentOutOfRangeException(nameof(retryCount), "Retry count must be positive.");
+
+        RetryCount = retryCount;
+        NextRetryAt = nextRetryAt;
+        UpdatedAt = DateTimeOffset.UtcNow;
+    }
+
+    public void ClearRetry()
+    {
+        NextRetryAt = null;
+        UpdatedAt = DateTimeOffset.UtcNow;
+    }
+
     private void AddHistory(
         PaymentStatus? from, PaymentStatus to, string eventName, string? reason, DateTimeOffset at)
         => _statusChanges.Add(new PaymentStatusChange(Id, from, to, eventName, reason, at));

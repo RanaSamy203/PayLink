@@ -94,9 +94,15 @@ public sealed class PaymentService(
         {
             await payments.SaveChangesAsync(ct);
         }
-        catch (DbUpdateException) when (await payments.Payments.AsNoTracking()
-            .AnyAsync(p => p.CustomerId == request.CustomerId && p.IdempotencyKey == request.IdempotencyKey, ct))
+        catch (DbUpdateException)
         {
+            var duplicateExists = await payments.Payments.AsNoTracking()
+                .AnyAsync(p => p.CustomerId == request.CustomerId && p.IdempotencyKey == request.IdempotencyKey, ct);
+            if (!duplicateExists)
+            {
+                throw;
+            }
+
             var repeated = await payments.Payments.AsTracking()
                 .SingleAsync(p => p.CustomerId == request.CustomerId && p.IdempotencyKey == request.IdempotencyKey, ct);
             if (!string.Equals(repeated.RequestHash, hash, StringComparison.Ordinal))
@@ -143,7 +149,7 @@ public sealed class PaymentService(
             else if (result.IsPending)
             {
                 payment.TransitionTo(PaymentStatus.Unknown, "BILLER_PENDING", "Biller outcome is pending.");
-                payment.ScheduleRetry(1, clock.GetUtcNow().AddMinutes(1));
+                ScheduleRetry(payment);
                 await payments.SaveChangesAsync(ct);
                 await bus.PublishAsync(new PaymentUnknownEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,
                     payment.Id, payment.Reference, customer.Id, customer.Phone, service.BillerCode, payment.Amount), ct);
@@ -228,10 +234,22 @@ public sealed class PaymentService(
     private async Task MarkUnknownAsync(Payment payment, Customer customer, BillerServiceInfo service, string reason, CancellationToken ct)
     {
         payment.TransitionTo(PaymentStatus.Unknown, "BILLER_TIMEOUT", reason);
-        payment.ScheduleRetry(Math.Max(1, payment.RetryCount + 1), clock.GetUtcNow().AddMinutes(payment.RetryCount == 0 ? 1 : payment.RetryCount == 1 ? 5 : 15));
+        ScheduleRetry(payment);
         await payments.SaveChangesAsync(ct);
         await bus.PublishAsync(new PaymentUnknownEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,
             payment.Id, payment.Reference, customer.Id, customer.Phone, service.BillerCode, payment.Amount), ct);
+    }
+
+    private void ScheduleRetry(Payment payment)
+    {
+        var retryCount = payment.RetryCount + 1;
+        var delayMinutes = retryCount switch
+        {
+            1 => 1,
+            2 => 5,
+            _ => 15
+        };
+        payment.ScheduleRetry(retryCount, clock.GetUtcNow().AddMinutes(delayMinutes));
     }
 
     private static string Hash(ExecutePaymentRequest request)

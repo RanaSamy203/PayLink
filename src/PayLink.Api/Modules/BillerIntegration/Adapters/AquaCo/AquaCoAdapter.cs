@@ -11,6 +11,15 @@ public class AquaCoAdapter : IBillerAdapter
         _httpClient = httpClient;
     }
 
+    public Task<BillerInquiryResult> InquireAsync(
+        BillerInquiryRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        // TODO: Implement using the AquaCo API specification.
+        throw new NotImplementedException(
+            "AquaCo inquiry integration is not implemented yet.");
+    }
+
     public Task<BillerPaymentResult> PayAsync(
         BillerPaymentRequest request,
         CancellationToken cancellationToken = default)

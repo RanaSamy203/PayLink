@@ -11,6 +11,15 @@ public class ElectroCoAdapter : IBillerAdapter
         _httpClient = httpClient;
     }
 
+    public Task<BillerInquiryResult> InquireAsync(
+        BillerInquiryRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        // TODO: Implement using the ElectroCo API specification.
+        throw new NotImplementedException(
+            "ElectroCo inquiry integration is not implemented yet.");
+    }
+
     public Task<BillerPaymentResult> PayAsync(
         BillerPaymentRequest request,
         CancellationToken cancellationToken = default)
