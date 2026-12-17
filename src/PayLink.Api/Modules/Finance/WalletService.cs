@@ -91,6 +91,43 @@ public sealed class WalletService(FinanceDbContext db, IOptionsMonitor<FinanceOp
     public Task ReleaseAsync(Guid paymentId, string reason, CancellationToken ct = default) =>
         SettleAsync(paymentId, HoldStatus.Released, reason, ct);
 
+    public async Task RefundCompletedAsync(Guid paymentId, string reason, CancellationToken ct = default)
+    {
+        var walletId = await db.Holds.Where(h => h.PaymentId == paymentId).Select(h => (Guid?)h.WalletId).FirstOrDefaultAsync(ct)
+            ?? throw new InvalidOperationException($"No hold for payment {paymentId}.");
+
+        await LockedAsync(walletId, async () =>
+        {
+            var wallet = await db.Wallets.SingleAsync(w => w.Id == walletId, ct);
+            var hold = await db.Holds.SingleAsync(h => h.PaymentId == paymentId, ct);
+            if (hold.Status == HoldStatus.Released)
+                return true;
+            if (hold.Status != HoldStatus.Captured)
+                throw new InvalidOperationException($"Only captured payments can be refunded; hold is {hold.Status}.");
+
+            var total = hold.BillAmount + hold.Fee;
+            wallet.Version++;
+            hold.Status = HoldStatus.Released;
+
+            Add(walletId, paymentId, total, Bucket.Available, EntryType.Refund, reason, $"REFUND_COMPLETED:{paymentId}:IN");
+
+            if (hold.Fee > 0)
+            {
+                Add(Wallet.PaylinkFeesId, paymentId, -hold.Fee, Bucket.Available, EntryType.Refund, "Reverse service fee", $"REFUND_COMPLETED:{paymentId}:FEE");
+                var agent = await db.Agents.AsNoTracking().FirstOrDefaultAsync(a => a.Id == hold.AgentId, ct);
+                var commission = Money.Round(hold.Fee * options.CurrentValue.CommissionRate);
+                if (agent is not null && commission > 0)
+                {
+                    Add(Wallet.PaylinkFeesId, paymentId, commission, Bucket.Available, EntryType.Refund, "Reverse agent commission", $"REFUND_COMPLETED:{paymentId}:COMMISSION_FEE");
+                    Add(agent.WalletId, paymentId, -commission, Bucket.Available, EntryType.Refund, "Reverse agent commission", $"REFUND_COMPLETED:{paymentId}:COMMISSION_OUT");
+                }
+            }
+
+            await db.SaveChangesAsync(ct);
+            return true;
+        }, ct);
+    }
+
     private async Task SettleAsync(Guid paymentId, HoldStatus target, string reason, CancellationToken ct)
     {
         var walletId = await db.Holds.Where(h => h.PaymentId == paymentId).Select(h => (Guid?)h.WalletId).FirstOrDefaultAsync(ct)

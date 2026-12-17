@@ -1,12 +1,31 @@
-﻿namespace PayLink.Api.Modules.BillerIntegration.Contracts;
+namespace PayLink.Api.Modules.BillerIntegration.Contracts;
 
-public class BillerPaymentResult
+public sealed record BillerPaymentResult(
+    BillerPaymentOutcome Outcome,
+    string? BillerReference = null,
+    string? FailureReason = null)
 {
-    public bool IsSuccess { get; set; }
+    public bool IsSuccess => Outcome == BillerPaymentOutcome.Success;
+    public bool IsPending => Outcome == BillerPaymentOutcome.Pending;
+    public bool IsTimedOut => Outcome == BillerPaymentOutcome.TimedOut;
 
-    public bool IsPending { get; set; }
+    public static BillerPaymentResult Success(string billerReference) =>
+        new(BillerPaymentOutcome.Success, billerReference);
 
-    public string? BillerReference { get; set; }
+    public static BillerPaymentResult Declined(string reason) =>
+        new(BillerPaymentOutcome.Declined, FailureReason: reason);
 
-    public string? FailureReason { get; set; }
+    public static BillerPaymentResult Pending(string? billerReference = null) =>
+        new(BillerPaymentOutcome.Pending, billerReference);
+
+    public static BillerPaymentResult TimedOut() =>
+        new(BillerPaymentOutcome.TimedOut, FailureReason: "The biller did not respond before timeout.");
+}
+
+public enum BillerPaymentOutcome
+{
+    Success,
+    Declined,
+    Pending,
+    TimedOut
 }

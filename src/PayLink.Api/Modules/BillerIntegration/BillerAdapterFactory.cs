@@ -6,34 +6,23 @@ using PayLink.Api.Modules.BillerIntegration.Adapters.TopUpNet;
 
 namespace PayLink.Api.Modules.BillerIntegration;
 
-public class BillerAdapterFactory
+public sealed class BillerAdapterFactory : IBillerAdapterFactory
 {
-    private readonly ElectroCoAdapter _electroCoAdapter;
-    private readonly AquaCoAdapter _aquaCoAdapter;
-    private readonly TopUpNetAdapter _topUpNetAdapter;
+    private readonly IReadOnlyDictionary<string, IBillerAdapter> _adapters;
 
-    public BillerAdapterFactory(
-        ElectroCoAdapter electroCoAdapter,
-        AquaCoAdapter aquaCoAdapter,
-        TopUpNetAdapter topUpNetAdapter)
-    {
-        _electroCoAdapter = electroCoAdapter;
-        _aquaCoAdapter = aquaCoAdapter;
-        _topUpNetAdapter = topUpNetAdapter;
-    }
+    public BillerAdapterFactory(IEnumerable<IBillerAdapter> adapters)
+        => _adapters = adapters.ToDictionary(
+            adapter => adapter.BillerCode,
+            StringComparer.OrdinalIgnoreCase);
 
     public IBillerAdapter GetAdapter(BillerServiceInfo service)
     {
         ArgumentNullException.ThrowIfNull(service);
 
-        return service.BillerCode.Trim().ToLowerInvariant() switch
-        {
-            "electroco" => _electroCoAdapter,
-            "aquaco" => _aquaCoAdapter,
-            "topupnet" => _topUpNetAdapter,
+        if (_adapters.TryGetValue(service.BillerCode, out var adapter))
+            return adapter;
 
-            _ => throw new NotSupportedException(
-                $"Biller '{service.BillerCode}' is not supported.")
-        };
+        throw new NotSupportedException(
+            $"Biller '{service.BillerCode}' is not supported.");
     }
 }

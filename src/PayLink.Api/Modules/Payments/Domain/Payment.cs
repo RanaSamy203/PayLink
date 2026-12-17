@@ -24,20 +24,29 @@ public sealed class Payment
     public string RequestHash { get; private set; } = null!;
     public string BillAccountRef { get; private set; } = null!;
 
-    // TODO: replace decimal with the shared Money value object once the team decides on it.
     public decimal Amount { get; private set; }
     public decimal Fee { get; private set; }
     public decimal Total { get; private set; }
 
     public PaymentStatus Status { get; private set; }
-    public string? BillerReference { get; private set; }
-    public string? FailureReason { get; private set; }
+    public string? BillerReference { get; set; }
+    public string? FailureReason { get; set; }
     public int RetryCount { get; private set; }
     public DateTimeOffset? NextRetryAt { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
 
     public IReadOnlyCollection<PaymentStatusChange> StatusChanges => _statusChanges;
+
+    public void RecordBillerReference(string? billerReference) => BillerReference = billerReference;
+    public void RecordFailureReason(string? reason) => FailureReason = reason;
+    public void ScheduleRetry(DateTimeOffset? nextRetryAt) => NextRetryAt = nextRetryAt;
+    public void RegisterRetryAttempt() => RetryCount++;
+    public void ResetRetries()
+    {
+        RetryCount = 0;
+        NextRetryAt = null;
+    }
 
     // Derived from Status, never persisted (EF ignores non-public properties).
     private IPaymentState State => PaymentStateFactory.For(Status);

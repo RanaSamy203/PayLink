@@ -2,275 +2,139 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Microsoft.AspNetCore.Http;
 
 var builder = WebApplication.CreateBuilder(args);
-
-builder.Services.ConfigureHttpJsonOptions(options =>
-{
-    options.SerializerOptions.PropertyNamingPolicy =
-        JsonNamingPolicy.CamelCase;
-});
-
 var app = builder.Build();
 
-// Signing configuration
-var signingKeyId = app.Configuration["Signing:KeyId"] ?? "paylink-dev";
-
-var signingSecret = app.Configuration["Signing:Secret"]
-    ?? throw new InvalidOperationException(
-        "Signing:Secret is missing."
-    );
-
-Console.WriteLine($"Signing KeyId: {signingKeyId}");
-Console.WriteLine($"Signing Secret Length: {signingSecret.Length}");
-
-// Mock data: top-up has no outstanding bill,
-// each number allows a fixed set of denominations.
+var keyId = app.Configuration["Signing:KeyId"] ?? "paylink-dev";
+var secret = app.Configuration["Signing:Secret"]
+    ?? throw new InvalidOperationException("Signing:Secret is missing.");
+var callbackDelay = int.TryParse(app.Configuration["Mock:CallbackDelaySeconds"], out var configured)
+    ? configured : 5;
 var allowedAmounts = new long[] { 500, 1000, 2000, 5000, 10000 };
-
-var numbers = new Dictionary<string, NumberData>(
-    StringComparer.OrdinalIgnoreCase)
+var numbers = new HashSet<string>(StringComparer.Ordinal)
 {
-    ["01012345678"] = new("01012345678", "Vodafone", allowedAmounts),
-    ["01112345678"] = new("01112345678", "e&", allowedAmounts),
-    ["01212345678"] = new("01212345678", "Orange", allowedAmounts),
-    ["01512345678"] = new("01512345678", "WE", allowedAmounts)
+    "01012345678", "01112345678", "01212345678", "01512345678",
+    "01000000000", "01000000001"
 };
+var payments = new ConcurrentDictionary<string, TopUpStoredResult>(StringComparer.OrdinalIgnoreCase);
+var callbackTasks = new ConcurrentDictionary<string, Task>();
 
-var payments = new ConcurrentDictionary<string, PaymentResponse>();
+app.MapGet("/health", () => Results.Ok(new { service = "TopUpNet.Mock", status = "Healthy" }));
 
-// Health Check
-app.MapGet("/health", () =>
-{
-    return Results.Ok(new
-    {
-        service = "TopUpNet.Mock",
-        status = "Healthy"
-    });
-});
+app.MapPost("/api/v2/inquiries", () =>
+    Results.Json(new { code = "TU-501", message = "TopUpNet does not support bill inquiry." }, statusCode: 501));
 
-// Inquiry API
-app.MapPost("/api/v2/inquiries", async (HttpRequest request) =>
-{
-    if (!await HasValidSignature(
-        request, signingKeyId, signingSecret))
-    {
-        return Results.Json(
-            new
-            {
-                code = "TU-401",
-                message = "Invalid request signature."
-            },
-            statusCode: StatusCodes.Status401Unauthorized
-        );
-    }
-
-    var input = await request.ReadFromJsonAsync<InquiryRequest>();
-
-    if (input is null ||
-        string.IsNullOrWhiteSpace(input.MobileNumber))
-    {
-        return Results.BadRequest(new
-        {
-            code = "TU-400",
-            message = "mobileNumber is required."
-        });
-    }
-
-    if (!numbers.TryGetValue(input.MobileNumber, out var number))
-    {
-        return Results.NotFound(new
-        {
-            code = "TU-404",
-            message = "Mobile number was not found."
-        });
-    }
-
-    return Results.Ok(new InquiryResponse(
-        Guid.NewGuid().ToString("N"),
-        number.MobileNumber,
-        number.Operator,
-        number.AllowedAmountsPiasters,
-        "EGP",
-        "Eligible"
-    ));
-});
-
-// Payment API
 app.MapPost("/api/v2/payments", async (HttpRequest request) =>
 {
-    if (!await HasValidSignature(
-        request, signingKeyId, signingSecret))
-    {
-        return Results.Json(
-            new
-            {
-                code = "TU-401",
-                message = "Invalid request signature."
-            },
-            statusCode: StatusCodes.Status401Unauthorized
-        );
-    }
+    if (!await HasValidSignature(request, keyId, secret))
+        return Results.Json(new { code = "TU-401", message = "Invalid request signature." }, statusCode: 401);
 
-    var input = await request.ReadFromJsonAsync<PaymentRequest>();
+    var input = await request.ReadFromJsonAsync<JsonElement>();
+    var paymentRef = input.GetProperty("paymentRef").GetString() ?? "";
+    var mobileNumber = input.GetProperty("mobileNumber").GetString() ?? "";
+    var amountPiasters = input.GetProperty("amountPiasters").GetInt64();
+    var callbackUrl = input.TryGetProperty("callbackUrl", out var callback) ? callback.GetString() : null;
 
-    if (input is null ||
-        string.IsNullOrWhiteSpace(input.PaymentRef) ||
-        string.IsNullOrWhiteSpace(input.MobileNumber) ||
-        input.AmountPiasters <= 0)
-    {
-        return Results.BadRequest(new
-        {
-            code = "TU-400",
-            message = "Invalid payment request."
-        });
-    }
+    if (payments.TryGetValue(paymentRef, out var previous))
+        return Results.Ok(previous.ClientResponse);
+    if (!numbers.Contains(mobileNumber))
+        return Results.Json(new { code = "TU-404", message = "Mobile number was not found." }, statusCode: 404);
+    if (!allowedAmounts.Contains(amountPiasters))
+        return Results.Json(new { code = "TU-422", message = "Amount is not an allowed top-up denomination." }, statusCode: 422);
 
-    // Idempotency
-    if (payments.TryGetValue(input.PaymentRef, out var previous))
-    {
-        return Results.Ok(previous);
-    }
-
-    if (!numbers.TryGetValue(input.MobileNumber, out var number))
-    {
-        return Results.NotFound(new
-        {
-            code = "TU-404",
-            message = "Mobile number was not found."
-        });
-    }
-
-    if (!number.AllowedAmountsPiasters.Contains(input.AmountPiasters))
-    {
-        return Results.BadRequest(new
-        {
-            code = "TU-422",
-            message = "Amount is not an allowed top-up denomination."
-        });
-    }
-
-    var simulatedFailure =
+    var failure = mobileNumber == "01000000000" ||
         request.Headers["X-Simulate-Failure"] == "true";
+    var duplicate = mobileNumber == "01000000001" ||
+        request.Headers["X-Simulate-Duplicate-Callback"] == "true";
+    var stored = new TopUpStoredResult(
+        new { status = "Accepted", providerReference = (string?)null, message = "Payment accepted." },
+        failure,
+        duplicate,
+        callbackUrl);
+    payments[paymentRef] = stored;
 
-    var result = new PaymentResponse(
-        input.PaymentRef,
-        simulatedFailure ? "Failed" : "Paid",
-        simulatedFailure
-            ? "TU-DECLINED"
-            : "TU-" + Guid.NewGuid().ToString("N")[..12],
-        simulatedFailure
-            ? "Top-up was declined by the mock operator."
-            : "Top-up confirmed."
-    );
-
-    var stored = payments.GetOrAdd(input.PaymentRef, result);
-
-    return Results.Ok(stored);
+    if (!string.IsNullOrWhiteSpace(callbackUrl))
+    {
+        var task = SendCallbacksAsync(paymentRef, mobileNumber, callbackUrl, callbackDelay, keyId, secret);
+        callbackTasks[paymentRef] = task;
+    }
+    return Results.Ok(stored.ClientResponse);
 });
 
 app.Run();
 
-// Signature Validation
-static async Task<bool> HasValidSignature(
-    HttpRequest request,
-    string expectedKeyId,
+async Task SendCallbacksAsync(
+    string paymentRef,
+    string mobileNumber,
+    string callbackUrl,
+    int delaySeconds,
+    string keyId,
     string secret)
 {
-    var receivedKeyId =
-        request.Headers["X-TopUpNet-KeyId"].ToString();
-
-    if (!string.Equals(
-        receivedKeyId,
-        expectedKeyId,
-        StringComparison.Ordinal))
+    await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
+    if (!payments.TryGetValue(paymentRef, out var stored))
+        return;
+    var failed = stored.Failure;
+    var payload = new
     {
-        Console.WriteLine("Authentication failed: KeyId mismatch.");
-        return false;
+        paymentRef,
+        status = failed ? "Failed" : "Paid",
+        providerReference = failed ? "TU-DECLINED" : "TU-" + Guid.NewGuid().ToString("N")[..12],
+        message = failed ? "Top-up was declined." : "Top-up confirmed."
+    };
+    var body = JsonSerializer.Serialize(payload);
+    var signature = Convert.ToHexString(HMACSHA256.HashData(
+        Encoding.UTF8.GetBytes(secret), Encoding.UTF8.GetBytes(body))).ToLowerInvariant();
+
+    using var client = new HttpClient();
+    async Task SendOneAsync()
+    {
+        using var callbackRequest = new HttpRequestMessage(HttpMethod.Post, callbackUrl);
+        callbackRequest.Content = new StringContent(body, Encoding.UTF8, "application/json");
+        callbackRequest.Headers.Add("X-TopUpNet-KeyId", keyId);
+        callbackRequest.Headers.Add("X-TopUpNet-Signature", signature);
+        await client.SendAsync(callbackRequest);
     }
 
-    var suppliedSignature =
-        request.Headers["X-TopUpNet-Signature"].ToString();
+    await SendOneAsync();
 
-    if (string.IsNullOrWhiteSpace(suppliedSignature))
+    if (stored.Duplicate)
+        await SendOneAsync();
+
+    payments[paymentRef] = stored with
     {
-        Console.WriteLine("Authentication failed: Signature missing.");
-        return false;
-    }
-
-    request.EnableBuffering();
-    request.Body.Position = 0;
-
-    using var reader = new StreamReader(
-        request.Body,
-        Encoding.UTF8,
-        leaveOpen: true
-    );
-
-    var body = await reader.ReadToEndAsync();
-
-    request.Body.Position = 0;
-
-    var key = Encoding.UTF8.GetBytes(secret);
-    var payload = Encoding.UTF8.GetBytes(body);
-
-    var hash = HMACSHA256.HashData(key, payload);
-
-    var expectedSignature =
-        Convert.ToHexString(hash).ToLowerInvariant();
-
-    var suppliedBytes =
-        Encoding.UTF8.GetBytes(suppliedSignature.ToLowerInvariant());
-
-    var expectedBytes =
-        Encoding.UTF8.GetBytes(expectedSignature);
-
-    var isValid =
-        suppliedBytes.Length == expectedBytes.Length &&
-        CryptographicOperations.FixedTimeEquals(
-            expectedBytes,
-            suppliedBytes
-        );
-
-    Console.WriteLine(
-        isValid
-            ? "Signature validation successful."
-            : "Authentication failed: Invalid signature."
-    );
-
-    return isValid;
+        ClientResponse = new
+        {
+            status = failed ? "Failed" : "Paid",
+            providerReference = payload.providerReference,
+            message = payload.message
+        }
+    };
 }
 
-// Models
-record InquiryRequest(string MobileNumber);
+static async Task<bool> HasValidSignature(HttpRequest request, string keyId, string secret)
+{
+    if (!string.Equals(request.Headers["X-TopUpNet-KeyId"].ToString(), keyId, StringComparison.Ordinal))
+        return false;
+    var supplied = request.Headers["X-TopUpNet-Signature"].ToString();
+    if (string.IsNullOrWhiteSpace(supplied))
+        return false;
+    request.EnableBuffering();
+    request.Body.Position = 0;
+    using var reader = new StreamReader(request.Body, Encoding.UTF8, leaveOpen: true);
+    var body = await reader.ReadToEndAsync();
+    request.Body.Position = 0;
+    var expected = Convert.ToHexString(HMACSHA256.HashData(
+        Encoding.UTF8.GetBytes(secret), Encoding.UTF8.GetBytes(body))).ToLowerInvariant();
+    var suppliedBytes = Encoding.UTF8.GetBytes(supplied.ToLowerInvariant());
+    var expectedBytes = Encoding.UTF8.GetBytes(expected);
+    return suppliedBytes.Length == expectedBytes.Length &&
+        CryptographicOperations.FixedTimeEquals(suppliedBytes, expectedBytes);
+}
 
-record InquiryResponse(
-    string InquiryRef,
-    string MobileNumber,
-    string Operator,
-    long[] AllowedAmountsPiasters,
-    string Currency,
-    string Status
-);
-
-record PaymentRequest(
-    string PaymentRef,
-    string InquiryRef,
-    string MobileNumber,
-    long AmountPiasters,
-    string IdempotencyRef
-);
-
-record PaymentResponse(
-    string PaymentRef,
-    string Status,
-    string ProviderReference,
-    string Message
-);
-
-record NumberData(
-    string MobileNumber,
-    string Operator,
-    long[] AllowedAmountsPiasters
-);
+public sealed record TopUpStoredResult(
+    object ClientResponse,
+    bool Failure,
+    bool Duplicate,
+    string? CallbackUrl);

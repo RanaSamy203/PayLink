@@ -8,6 +8,8 @@ using PayLink.Api.Modules.BillerIntegration.Adapters.TopUpNet;
 using PayLink.Api.Modules.Catalog;
 using PayLink.Api.Modules.Finance;
 using PayLink.Api.Modules.Payments.Infrastructure.Persistence;
+using PayLink.Api.Modules.Payments;
+using PayLink.Api.Modules.Payments.Ports;
 using PayLink.Infrastructure.Messaging;
 using PayLink.Infrastructure.Persistence;
 
@@ -21,7 +23,14 @@ var connectionString = builder.Configuration.GetConnectionString("Default");
 builder.Services.AddHttpClient<ElectroCoAdapter>();
 builder.Services.AddHttpClient<AquaCoAdapter>();
 builder.Services.AddHttpClient<TopUpNetAdapter>();
-builder.Services.AddScoped<BillerAdapterFactory>();
+builder.Services.AddBillerIntegration(builder.Configuration);
+builder.Services.Configure<PaymentOptions>(builder.Configuration.GetSection("Payments"));
+builder.Services.AddScoped<PaymentService>();
+builder.Services.AddScoped<ICustomerContacts, DefaultCustomerContacts>();
+builder.Services.AddScoped<IRefundWallet, UnavailableRefundWallet>();
+builder.Services.AddHostedService<PaymentRetryService>();
+builder.Services.AddHostedService<PaymentReconciliationSubscriber>();
+builder.Services.AddHostedService<PaymentAuditSubscriber>();
 
 // Register services BEFORE Build()
 builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
@@ -55,6 +64,7 @@ app.MapGet("/", () => "Hello World!");
 app.MapHealthChecks("/health");
 app.MapCatalogEndpoints();
 app.MapFinanceEndpoints();
+app.MapPaymentEndpoints();
 
 if (app.Environment.IsDevelopment())
 {

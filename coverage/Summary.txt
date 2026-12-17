@@ -1,0 +1,68 @@
+Summary
+  Generated on: 12/17/2026 - 2:16:10 PM
+  Coverage date: 12/17/2026 - 1:59:58 PM - 12/17/2026 - 2:16:08 PM
+  Parser: MultiReport (4x Cobertura)
+  Assemblies: 1
+  Classes: 46
+  Files: 32
+  Line coverage: 46.7%
+  Covered lines: 422
+  Uncovered lines: 480
+  Coverable lines: 902
+  Total lines: 1679
+  Branch coverage: 26.9% (91 of 338)
+  Covered branches: 91
+  Total branches: 338
+  Method coverage: 60.7% (110 of 181)
+  Full method coverage: 54.6% (99 of 181)
+  Covered methods: 110
+  Fully covered methods: 99
+  Total methods: 181
+
+PayLink.Api                                                                        46.7%
+  PayLink.Api.Modules.BillerIntegration.Adapters.AquaCo.AquaCoAdapter              34.3%
+  PayLink.Api.Modules.BillerIntegration.Adapters.BillerHttp                        85.7%
+  PayLink.Api.Modules.BillerIntegration.Adapters.BillerHttpResponse                 100%
+  PayLink.Api.Modules.BillerIntegration.Adapters.BillerMath                          50%
+  PayLink.Api.Modules.BillerIntegration.Adapters.ElectroCo.ElectroCoAdapter        49.2%
+  PayLink.Api.Modules.BillerIntegration.Adapters.TopUpNet.TopUpNetAdapter          78.8%
+  PayLink.Api.Modules.BillerIntegration.BillerAdapterFactory                        100%
+  PayLink.Api.Modules.BillerIntegration.BillerCredentials                           100%
+  PayLink.Api.Modules.BillerIntegration.BillerIntegrationModule                       0%
+  PayLink.Api.Modules.BillerIntegration.Contracts.BillerInquiryResult                 0%
+  PayLink.Api.Modules.BillerIntegration.Contracts.BillerPaymentResult              81.8%
+  PayLink.Api.Modules.Payments.Domain.AccountBlock                                 85.7%
+  PayLink.Api.Modules.Payments.Domain.InvalidPaymentTransitionException            71.4%
+  PayLink.Api.Modules.Payments.Domain.Payment                                      84.1%
+  PayLink.Api.Modules.Payments.Domain.PaymentAuditLog                                 0%
+  PayLink.Api.Modules.Payments.Domain.PaymentStatusChange                            95%
+  PayLink.Api.Modules.Payments.Domain.States.CompletedState                         100%
+  PayLink.Api.Modules.Payments.Domain.States.FailedState                            100%
+  PayLink.Api.Modules.Payments.Domain.States.FundsHeldState                         100%
+  PayLink.Api.Modules.Payments.Domain.States.InitiatedState                         100%
+  PayLink.Api.Modules.Payments.Domain.States.PaymentState                          87.5%
+  PayLink.Api.Modules.Payments.Domain.States.PaymentStateFactory                    100%
+  PayLink.Api.Modules.Payments.Domain.States.RefundedState                          100%
+  PayLink.Api.Modules.Payments.Domain.States.RejectedState                          100%
+  PayLink.Api.Modules.Payments.Domain.States.SentToBillerState                      100%
+  PayLink.Api.Modules.Payments.Domain.States.UnknownState                           100%
+  PayLink.Api.Modules.Payments.Fraud.BlockedAccountRule                             100%
+  PayLink.Api.Modules.Payments.Fraud.FraudChain                                     100%
+  PayLink.Api.Modules.Payments.Fraud.FraudChainFactory                              100%
+  PayLink.Api.Modules.Payments.Fraud.FraudContext                                   100%
+  PayLink.Api.Modules.Payments.Fraud.FraudResult                                    100%
+  PayLink.Api.Modules.Payments.Fraud.FraudRule                                      100%
+  PayLink.Api.Modules.Payments.Fraud.ServiceAmountRule                              100%
+  PayLink.Api.Modules.Payments.Fraud.VelocityRule                                    50%
+  PayLink.Api.Modules.Payments.Infrastructure.Persistence.PaymentDbContext         66.6%
+  PayLink.Api.Modules.Payments.Infrastructure.Persistence.PaymentStatusConverter    100%
+  PayLink.Api.Modules.Payments.PaymentAuditSubscriber                                 0%
+  PayLink.Api.Modules.Payments.PaymentException                                       0%
+  PayLink.Api.Modules.Payments.PaymentReconciliationSubscriber                        0%
+  PayLink.Api.Modules.Payments.PaymentRetryService                                    0%
+  PayLink.Api.Modules.Payments.PaymentService                                      27.6%
+  PayLink.Api.Modules.Payments.Ports.DefaultCustomerContacts                          0%
+  PayLink.Api.Modules.Payments.Ports.UnavailableRefundWallet                          0%
+  PayLink.Api.Modules.Payments.RefundRequestHttp                                      0%
+  PayLink.Api.Modules.Payments.SupportDecision                                        0%
+  PayLink.Api.Modules.Payments.SupportReason                                          0%

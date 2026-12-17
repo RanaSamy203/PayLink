@@ -10,7 +10,14 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       ASPNETCORE_HTTP_PORTS: 8080
-      ConnectionStrings__Default: "Server=sqlserver;Database=PayLink;User Id=sa;Password=${MSSQL_SA_PASSWORD:-PayLink_Dev_Pass123!};TrustServerCertificate=True"
+      Billers__ElectroCo__KeyId: "paylink-dev"
+      Billers__ElectroCo__Secret: "PayLink_Local_Development_Secret_2026!"
+      Billers__AquaCo__KeyId: "paylink-dev"
+      Billers__AquaCo__Secret: "PayLink_Aqua_Local_Development_Secret_2026!"
+      Billers__TopUpNet__KeyId: "paylink-dev"
+      Billers__TopUpNet__Secret: "PayLink_TopUpNet_Local_Development_Secret_2026!"
+      Payments__CallbackBaseUrl: "http://paylink-api:8080"
+      ConnectionStrings__Default: "Server=sqlserver;Database=PayLink;User Id=sa;Password=${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env};TrustServerCertificate=True"
       Messaging__Provider: RabbitMq
       Messaging__RabbitMq__Host: rabbitmq
       Messaging__RabbitMq__User: "${RABBITMQ_USER:-paylink}"
@@ -27,6 +34,65 @@ services:
       retries: 10
       start_period: 20s
 
+  electroco-mock:
+    build:
+      context: .
+      dockerfile: mocks/Dockerfile
+      args:
+        PROJECT: ElectroCo.Mock
+    command: ["dotnet", "ElectroCo.Mock.dll"]
+    environment:
+      Signing__KeyId: "paylink-dev"
+      Signing__Secret: "PayLink_Local_Development_Secret_2026!"
+    ports:
+      - "8083:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  aquaco-mock:
+    build:
+      context: .
+      dockerfile: mocks/Dockerfile
+      args:
+        PROJECT: AquaCo.Mock
+    command: ["dotnet", "AquaCo.Mock.dll"]
+    environment:
+      Signing__KeyId: "paylink-dev"
+      Signing__Secret: "PayLink_Aqua_Local_Development_Secret_2026!"
+      Mock__DelaySeconds: "3"
+    ports:
+      - "8084:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  topupnet-mock:
+    build:
+      context: .
+      dockerfile: mocks/Dockerfile
+      args:
+        PROJECT: TopUpNet.Mock
+    command: ["dotnet", "TopUpNet.Mock.dll"]
+    environment:
+      Signing__KeyId: "paylink-dev"
+      Signing__Secret: "PayLink_TopUpNet_Local_Development_Secret_2026!"
+      Mock__CallbackDelaySeconds: "5"
+    ports:
+      - "8085:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
   notifications:
     build:
       context: .
@@ -38,7 +104,7 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       ASPNETCORE_HTTP_PORTS: 8080
-      ConnectionStrings__Default: "Server=sqlserver;Database=PayLink;User Id=sa;Password=${MSSQL_SA_PASSWORD:-PayLink_Dev_Pass123!};TrustServerCertificate=True"
+      ConnectionStrings__Default: "Server=sqlserver;Database=PayLink;User Id=sa;Password=${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env};TrustServerCertificate=True"
       Messaging__Provider: RabbitMq
       Messaging__RabbitMq__Host: rabbitmq
       Messaging__RabbitMq__User: "${RABBITMQ_USER:-paylink}"
@@ -66,7 +132,7 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       ASPNETCORE_HTTP_PORTS: 8080
-      ConnectionStrings__Default: "Server=sqlserver;Database=PayLink;User Id=sa;Password=${MSSQL_SA_PASSWORD:-PayLink_Dev_Pass123!};TrustServerCertificate=True"
+      ConnectionStrings__Default: "Server=sqlserver;Database=PayLink;User Id=sa;Password=${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env};TrustServerCertificate=True"
       Messaging__Provider: RabbitMq
       Messaging__RabbitMq__Host: rabbitmq
       Messaging__RabbitMq__User: "${RABBITMQ_USER:-paylink}"
@@ -92,24 +158,13 @@ services:
     environment:
       ACCEPT_EULA: "Y"
       MSSQL_PID: Developer
-      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:-PayLink_Dev_Pass123!}"
+      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env}"
     ports:
       - "1433:1433"
     volumes:
       - sqlserver-data:/var/opt/mssql
     healthcheck:
-      test:
-        - CMD
-        - /opt/mssql-tools18/bin/sqlcmd
-        - -S
-        - localhost
-        - -U
-        - sa
-        - -P
-        - "${MSSQL_SA_PASSWORD:-PayLink_Dev_Pass123!}"
-        - -C
-        - -Q
-        - "SELECT 1"
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -C -Q \"SELECT 1\""]
       interval: 10s
       timeout: 5s
       retries: 10
