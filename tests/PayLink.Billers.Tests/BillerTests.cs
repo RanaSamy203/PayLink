@@ -59,27 +59,30 @@ public class ElectroCoTests
     [Fact]
     public async Task V2_sends_piasters_and_valid_signature()
     {
-        string? body = null; string? sig = null;
+        string? body = null; string? sig = null; string? keyId = null;
         var adapter = Make(T.Client(async (req, _) =>
         {
             body = await req.Content!.ReadAsStringAsync();
-            sig = req.Headers.GetValues("X-Signature").Single();
-            return T.Json("""{"result":"PAID","transaction_id":"E-2"}""");
+            sig = req.Headers.GetValues("X-ElectroCo-Signature").Single();
+            keyId = req.Headers.GetValues("X-ElectroCo-KeyId").Single();
+            return T.Json("""{"paymentRef":"PAY-1","status":"Paid","transactionId":"E-2","message":"Payment confirmed."}""");
         }), o => { o.ElectroCo.ApiVersion = 2; });
 
         var result = await adapter.PayAsync(Pay);
 
         Assert.Equal(BillerPaymentStatus.Confirmed, result.Status);
         using var d = JsonDocument.Parse(body!);
-        Assert.Equal(35250, d.RootElement.GetProperty("amount_piasters").GetInt64());
-        Assert.Equal("PAY-1", d.RootElement.GetProperty("request_id").GetString());
+        Assert.Equal(35250, d.RootElement.GetProperty("amountPiasters").GetInt64());
+        Assert.Equal("PAY-1", d.RootElement.GetProperty("paymentRef").GetString());
+        Assert.Equal("123456", d.RootElement.GetProperty("meterRef").GetString());
         Assert.Equal(T.Sign("electro-key", body!), sig);
+        Assert.Equal("electro-key-id", keyId);
     }
 
     [Fact]
     public async Task V2_inquiry_converts_piasters_to_pounds()
     {
-        var adapter = Make(T.Client(_ => T.Json("""{"found":true,"amount_piasters":35000,"bill_id":"B1"}""")),
+        var adapter = Make(T.Client(_ => T.Json("""{"inquiryRef":"I1","meterRef":"123456","customerName":"Test Customer","outstandingPiasters":35000,"currency":"EGP","status":"Outstanding"}""")),
             o => o.ElectroCo.ApiVersion = 2);
 
         var result = await adapter.InquireAsync(new BillInquiryRequest("123456"));
@@ -87,6 +90,7 @@ public class ElectroCoTests
         Assert.True(result.Found);
         Assert.Equal(350.00m, result.Amount);
     }
+
 
     [Fact]
     public void V2_without_signing_key_fails_at_startup()
@@ -100,7 +104,7 @@ public class ElectroCoTests
     public async Task Electro_outage_does_not_affect_other_billers()
     {
         var electro = Make(T.Client((_, _) => throw new HttpRequestException("connection refused")));
-        var aqua = new AquaCoAdapter(T.Client(_ => T.Xml("<Envelope><Body><PayBillResponse><Code>0</Code></PayBillResponse></Body></Envelope>")),
+        var aqua = new AquaCoAdapter(T.Client(_ => T.Json("""{"paymentRef":"PAY-1","status":"Paid","providerReference":"A-1","message":"ok"}""")),
             T.Opts(), NullLogger<AquaCoAdapter>.Instance);
 
         Assert.Equal(BillerPaymentStatus.Unknown, (await electro.PayAsync(Pay)).Status);
@@ -110,26 +114,26 @@ public class ElectroCoTests
 
 public class AquaCoTests
 {
-    private static AquaCoAdapter Make(string xml) =>
-        new(T.Client(_ => T.Xml(xml)), T.Opts(), NullLogger<AquaCoAdapter>.Instance);
+    private static AquaCoAdapter Make(Func<HttpRequestMessage, HttpResponseMessage> handler) =>
+        new(T.Client(handler), T.Opts(), NullLogger<AquaCoAdapter>.Instance);
 
-    // Hard case 3: AquaCo refuses with an error code -> Refused with a clear reason
     [Fact]
-    public async Task Error_code_gives_Refused_with_clear_reason()
+    public async Task Inquiry_maps_outstanding_piasters_to_pounds()
     {
-        var adapter = Make("<Envelope><Body><PayBillResponse><Code>102</Code></PayBillResponse></Body></Envelope>");
+        var adapter = Make(_ => T.Json("""{"inquiryRef":"I1","accountRef":"S-77","customerLabel":"Test Customer","outstandingPiasters":35000,"currency":"EGP","billingPeriod":"2026-01","status":"Outstanding"}"""));
 
-        var result = await adapter.PayAsync(new BillerPaymentRequest("PAY-2", "S-77", 500m));
+        var result = await adapter.InquireAsync(new BillInquiryRequest("S-77"));
 
-        Assert.Equal(BillerPaymentStatus.Refused, result.Status);
-        Assert.Equal("102", result.ErrorCode);
-        Assert.Contains("higher than the bill amount", result.Message);
+        Assert.True(result.Found);
+        Assert.Equal(350.00m, result.Amount);
+        Assert.Equal("Test Customer", result.CustomerName);
+        Assert.Equal("I1", result.BillReference);
     }
 
     [Fact]
-    public async Task Code_zero_is_Confirmed()
+    public async Task Paid_payment_is_Confirmed()
     {
-        var adapter = Make("<Envelope><Body><PayBillResponse><Code>0</Code><TransactionId>A-1</TransactionId></PayBillResponse></Body></Envelope>");
+        var adapter = Make(_ => T.Json("""{"paymentRef":"PAY-3","status":"Paid","providerReference":"A-1","message":"Payment confirmed."}"""));
 
         var result = await adapter.PayAsync(new BillerPaymentRequest("PAY-3", "S-77", 100m));
 
@@ -138,9 +142,23 @@ public class AquaCoTests
     }
 
     [Fact]
+    public async Task Failed_payment_is_Refused_with_reason()
+    {
+        var adapter = Make(_ => T.Json("""{"paymentRef":"PAY-2","status":"Failed","providerReference":"AQ-DECLINED","message":"Payment was declined by the mock biller."}"""));
+
+        var result = await adapter.PayAsync(new BillerPaymentRequest("PAY-2", "S-77", 500m));
+
+        Assert.Equal(BillerPaymentStatus.Refused, result.Status);
+        Assert.Equal("AQ-DECLINED", result.ErrorCode);
+        Assert.Contains("declined", result.Message);
+    }
+
+    [Fact]
     public async Task Garbage_response_is_Unknown()
     {
-        var result = await Make("not xml at all").PayAsync(new BillerPaymentRequest("PAY-4", "S-77", 100m));
+        var adapter = Make(_ => T.Json("not json"));
+
+        var result = await adapter.PayAsync(new BillerPaymentRequest("PAY-4", "S-77", 100m));
 
         Assert.Equal(BillerPaymentStatus.Unknown, result.Status);
     }

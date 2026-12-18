@@ -14,12 +14,15 @@ public sealed class ElectroCoOptions
     public string BaseUrl { get; set; } = "http://electroco-mock:8080/";
     /// <summary>1 = old API, 2 = new API (piasters + signed requests).</summary>
     public int ApiVersion { get; set; } = 1;
+    public string KeyId { get; set; } = "";
     public string SigningKey { get; set; } = "";
 }
 
 public sealed class AquaCoOptions
 {
     public string BaseUrl { get; set; } = "http://aquaco-mock:8080/";
+    public string KeyId { get; set; } = "";
+    public string SigningKey { get; set; } = "";
 }
 
 public sealed class TopUpNetOptions
@@ -28,4 +31,6 @@ public sealed class TopUpNetOptions
     /// <summary>Public URL of PayLink's callback endpoint, sent to TopUpNet with each top-up.</summary>
     public string PublicCallbackUrl { get; set; } = "http://paylink:8080/api/callbacks/topupnet";
     public string CallbackSecret { get; set; } = "";
+    public string KeyId { get; set; } = "";
+    public string SigningKey { get; set; } = "";
 }

@@ -1,6 +1,5 @@
-using System.Globalization;
 using System.Text;
-using System.Xml.Linq;
+using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using PayLink.Billers.Contracts;
@@ -8,29 +7,24 @@ using PayLink.Billers.Infrastructure;
 
 namespace PayLink.Billers.AquaCo;
 
-/// <summary>SOAP-style XML over HTTP. Slow (2-4 s) and has its own error codes.</summary>
 public sealed class AquaCoAdapter : IBillerAdapter
 {
     public const string Code = "AQUACO";
 
-    // NOTE: codes and element names are assumptions - align them with the instructors' mock contract.
-    private static readonly IReadOnlyDictionary<string, string> Reasons = new Dictionary<string, string>
-    {
-        ["101"] = "Subscriber number not found",
-        ["102"] = "Payment amount is higher than the bill amount",
-        ["103"] = "Bill is already paid",
-        ["199"] = "Water company system error"
-    };
-
     private readonly HttpClient _http;
+    private readonly string _keyId;
+    private readonly string _key;
     private readonly TimeSpan _timeout;
     private readonly ILogger<AquaCoAdapter> _log;
 
     public AquaCoAdapter(HttpClient http, IOptions<BillersOptions> options, ILogger<AquaCoAdapter> log)
     {
+        var o = options.Value;
         _http = http;
         _log = log;
-        _timeout = TimeSpan.FromSeconds(options.Value.TimeoutSeconds);
+        _timeout = TimeSpan.FromSeconds(o.TimeoutSeconds);
+        _keyId = o.AquaCo.KeyId;
+        _key = o.AquaCo.SigningKey;
     }
 
     public string BillerCode => Code;
@@ -39,60 +33,127 @@ public sealed class AquaCoAdapter : IBillerAdapter
     public Task<BillInquiryResult> InquireAsync(BillInquiryRequest request, CancellationToken ct = default) =>
         Guard.RunAsync(_timeout, ct, async t =>
         {
-            var doc = await CallAsync(new XElement("GetBill", new XElement("SubscriberNo", request.AccountRef)), t);
-            var code = Val(doc, "Code");
-            if (code is null) throw new FormatException("Missing Code");
-            if (code != "0") return BillInquiryResult.Fail(code, Describe(code, doc));
-            return BillInquiryResult.Ok(decimal.Parse(Val(doc, "Amount")!, CultureInfo.InvariantCulture),
-                Val(doc, "CustomerName"), Val(doc, "BillNumber"));
+            var json = JsonSerializer.Serialize(new { accountRef = request.AccountRef });
+            using var msg = SignedPost("api/v2/inquiries", json);
+            using var resp = await _http.SendAsync(msg, t);
+            var body = await resp.Content.ReadAsStringAsync(t);
+            if ((int)resp.StatusCode >= 500) throw new HttpRequestException($"HTTP {(int)resp.StatusCode}");
+            if (!resp.IsSuccessStatusCode)
+            {
+                var err = TryParseError(body);
+                return BillInquiryResult.Fail(
+                    err?.code ?? $"HTTP_{(int)resp.StatusCode}",
+                    err?.message ?? "Biller rejected the inquiry");
+            }
+            return ParseInquiry(body);
         }, reason => BillInquiryResult.Fail("BILLER_UNAVAILABLE", $"Biller unavailable ({reason})"),
         _log, "AquaCo inquiry");
 
     public Task<BillerPaymentResult> PayAsync(BillerPaymentRequest request, CancellationToken ct = default) =>
         Guard.RunAsync(_timeout, ct, async t =>
         {
-            var doc = await CallAsync(new XElement("PayBill",
-                new XElement("Reference", request.PaymentReference),
-                new XElement("SubscriberNo", request.AccountRef),
-                new XElement("Amount", request.Amount.ToString("F2", CultureInfo.InvariantCulture))), t);
-            var code = Val(doc, "Code");
-            if (code is null) return BillerPaymentResult.Unknown("AquaCo answer had no code");
-            return code == "0"
-                ? BillerPaymentResult.Confirmed(Val(doc, "TransactionId"))
-                : BillerPaymentResult.Refused(code, Describe(code, doc));
+            var json = JsonSerializer.Serialize(new
+            {
+                paymentRef = request.PaymentReference,
+                inquiryRef = "",
+                accountRef = request.AccountRef,
+                amountPiasters = ToPiasters(request.Amount),
+                idempotencyRef = request.PaymentReference
+            });
+            using var msg = SignedPost("api/v2/payments", json);
+            using var resp = await _http.SendAsync(msg, t);
+            var body = await resp.Content.ReadAsStringAsync(t);
+            if ((int)resp.StatusCode >= 500) throw new HttpRequestException($"HTTP {(int)resp.StatusCode}");
+            if (!resp.IsSuccessStatusCode)
+            {
+                var err = TryParseError(body);
+                return BillerPaymentResult.Refused(
+                    err?.code ?? $"HTTP_{(int)resp.StatusCode}",
+                    err?.message ?? "Biller rejected the payment");
+            }
+            return ParsePay(body);
         }, reason => BillerPaymentResult.Unknown($"AquaCo did not answer in time ({reason})"),
         _log, "AquaCo payment");
 
     public Task<BillerPaymentResult> QueryStatusAsync(string paymentReference, CancellationToken ct = default) =>
         Guard.RunAsync(_timeout, ct, async t =>
         {
-            var doc = await CallAsync(new XElement("QueryPayment", new XElement("Reference", paymentReference)), t);
-            var code = Val(doc, "Code");
-            if (code == "0") return BillerPaymentResult.Confirmed(Val(doc, "TransactionId"));
-            if (code is not null && Reasons.ContainsKey(code)) return BillerPaymentResult.Refused(code, Describe(code, doc));
-            return BillerPaymentResult.Unknown($"Status query returned code '{code}'");
+            var path = $"api/v2/payments/{Uri.EscapeDataString(paymentReference)}";
+            using var msg = SignedGet(path);
+            using var resp = await _http.SendAsync(msg, t);
+            var body = await resp.Content.ReadAsStringAsync(t);
+            if (!resp.IsSuccessStatusCode) return BillerPaymentResult.Unknown($"Status query HTTP {(int)resp.StatusCode}");
+            return ParsePay(body);
         }, reason => BillerPaymentResult.Unknown($"Status query failed ({reason})"),
         _log, "AquaCo status");
 
-    private async Task<XDocument> CallAsync(XElement operation, CancellationToken t)
+    private static BillInquiryResult ParseInquiry(string body)
     {
-        var xml = new XDocument(new XElement("Envelope", new XElement("Body", operation)))
-            .ToString(SaveOptions.DisableFormatting);
-        using var msg = new HttpRequestMessage(HttpMethod.Post, "soap")
-        {
-            Content = new StringContent(xml, Encoding.UTF8, "text/xml")
-        };
-        using var resp = await _http.SendAsync(msg, t);
-        var body = await resp.Content.ReadAsStringAsync(t);
-        if ((int)resp.StatusCode >= 500) throw new HttpRequestException($"HTTP {(int)resp.StatusCode}");
-        return XDocument.Parse(body);
+        using var d = JsonDocument.Parse(body);
+        var r = d.RootElement;
+        long piasters = 0;
+        if (r.TryGetProperty("outstandingPiasters", out var op)) piasters = op.GetInt64();
+        else if (r.TryGetProperty("amountPiasters", out var ap)) piasters = ap.GetInt64();
+        var customer = JsonUtil.Str(r, "customerLabel") ?? JsonUtil.Str(r, "customerName");
+        var billRef = JsonUtil.Str(r, "inquiryRef") ?? JsonUtil.Str(r, "billId");
+        return BillInquiryResult.Ok(piasters / 100m, customer, billRef);
     }
 
-    private static string? Val(XDocument d, string name) =>
-        d.Descendants().FirstOrDefault(e => e.Name.LocalName == name)?.Value;
+    private static BillerPaymentResult ParsePay(string body)
+    {
+        using var d = JsonDocument.Parse(body);
+        var r = d.RootElement;
+        var status = JsonUtil.Str(r, "status")?.ToLowerInvariant();
+        var providerRef = JsonUtil.Str(r, "providerReference") ?? JsonUtil.Str(r, "transactionId");
+        var message = JsonUtil.Str(r, "message");
+        return status switch
+        {
+            "paid" => BillerPaymentResult.Confirmed(providerRef),
+            "failed" => BillerPaymentResult.Refused(providerRef ?? "REFUSED", message ?? "Biller refused the payment"),
+            "accepted" => BillerPaymentResult.Accepted(message),
+            "rejected" => BillerPaymentResult.Refused(JsonUtil.Str(r, "errorCode") ?? "REJECTED", message ?? "Biller rejected"),
+            _ => BillerPaymentResult.Unknown($"Unexpected status '{status}'")
+        };
+    }
 
-    private static string Describe(string? code, XDocument doc) =>
-        code is not null && Reasons.TryGetValue(code, out var reason)
-            ? reason
-            : Val(doc, "Message") ?? "Biller refused the payment";
+    private static (string? code, string? message)? TryParseError(string body)
+    {
+        try
+        {
+            using var d = JsonDocument.Parse(body);
+            var r = d.RootElement;
+            return (JsonUtil.Str(r, "code"), JsonUtil.Str(r, "message"));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static long ToPiasters(decimal egp) =>
+        (long)decimal.Round(egp * 100m, 0, MidpointRounding.AwayFromZero);
+
+    private HttpRequestMessage SignedPost(string path, string json)
+    {
+        var msg = new HttpRequestMessage(HttpMethod.Post, path)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json")
+        };
+        AddHeaders(msg, json);
+        return msg;
+    }
+
+    private HttpRequestMessage SignedGet(string path)
+    {
+        var msg = new HttpRequestMessage(HttpMethod.Get, path);
+        AddHeaders(msg, path);
+        return msg;
+    }
+
+    private void AddHeaders(HttpRequestMessage msg, string payload)
+    {
+        if (!string.IsNullOrEmpty(_keyId))
+            msg.Headers.Add("X-AquaCo-KeyId", _keyId);
+        msg.Headers.Add("X-AquaCo-Signature", Hmac.Sha256Hex(_key, payload));
+    }
 }

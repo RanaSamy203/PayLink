@@ -7,7 +7,6 @@ using PayLink.Billers.Infrastructure;
 
 namespace PayLink.Billers.TopUpNet;
 
-/// <summary>Async biller: replies "accepted" first, then calls our callback with success or failed.</summary>
 public sealed class TopUpNetAdapter : IBillerAdapter
 {
     public const string Code = "TOPUPNET";
@@ -32,34 +31,48 @@ public sealed class TopUpNetAdapter : IBillerAdapter
         Task.FromResult(BillInquiryResult.Fail("INQUIRY_NOT_SUPPORTED",
             "Mobile top-up has no bill inquiry; use the amount entered by the customer."));
 
-    // NOTE: field names are assumptions - align them with the instructors' mock contract.
     public Task<BillerPaymentResult> PayAsync(BillerPaymentRequest request, CancellationToken ct = default) =>
         Guard.RunAsync(_timeout, ct, async t =>
         {
             var json = JsonSerializer.Serialize(new
             {
-                reference = request.PaymentReference,
-                phone = request.AccountRef,
-                amount = request.Amount,
+                paymentRef = request.PaymentReference,
+                inquiryRef = "",
+                mobileNumber = request.AccountRef,
+                amountPiasters = ToPiasters(request.Amount),
+                idempotencyRef = request.PaymentReference,
                 callbackUrl = _opts.PublicCallbackUrl
             });
-            using var msg = new HttpRequestMessage(HttpMethod.Post, "api/topups")
+            using var msg = new HttpRequestMessage(HttpMethod.Post, "api/v2/payments")
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json")
             };
+            AddHeaders(msg, json);
+            if (!string.IsNullOrWhiteSpace(_opts.PublicCallbackUrl))
+                msg.Headers.Add("X-Callback-Url", _opts.PublicCallbackUrl);
+
             using var resp = await _http.SendAsync(msg, t);
             var body = await resp.Content.ReadAsStringAsync(t);
             if ((int)resp.StatusCode >= 500) throw new HttpRequestException($"HTTP {(int)resp.StatusCode}");
             if (!resp.IsSuccessStatusCode)
-                return BillerPaymentResult.Refused($"HTTP_{(int)resp.StatusCode}", "Biller rejected the top-up");
+            {
+                var err = TryParseError(body);
+                return BillerPaymentResult.Refused(
+                    err?.code ?? $"HTTP_{(int)resp.StatusCode}",
+                    err?.message ?? "Biller rejected the top-up");
+            }
 
             using var d = JsonDocument.Parse(body);
             var r = d.RootElement;
-            return JsonUtil.Str(r, "status")?.ToLowerInvariant() switch
+            var status = JsonUtil.Str(r, "status")?.ToLowerInvariant();
+            var providerRef = JsonUtil.Str(r, "providerReference") ?? JsonUtil.Str(r, "transactionId");
+            var message = JsonUtil.Str(r, "message");
+            return status switch
             {
-                "accepted" => BillerPaymentResult.Accepted("Waiting for TopUpNet callback"),
-                "rejected" => BillerPaymentResult.Refused(JsonUtil.Str(r, "errorCode") ?? "REJECTED",
-                    JsonUtil.Str(r, "message") ?? "Biller rejected the top-up"),
+                "paid" or "success" => BillerPaymentResult.Confirmed(providerRef),
+                "failed" => BillerPaymentResult.Refused(providerRef ?? "FAILED", message ?? "Top-up failed"),
+                "accepted" or "pending" => BillerPaymentResult.Accepted(message ?? "Waiting for TopUpNet callback"),
+                "rejected" => BillerPaymentResult.Refused(JsonUtil.Str(r, "errorCode") ?? "REJECTED", message ?? "Biller rejected the top-up"),
                 _ => BillerPaymentResult.Unknown("Unexpected TopUpNet answer")
             };
         }, reason => BillerPaymentResult.Unknown($"TopUpNet did not answer in time ({reason})"),
@@ -85,4 +98,25 @@ public sealed class TopUpNetAdapter : IBillerAdapter
             };
         }, reason => BillerPaymentResult.Unknown($"Status query failed ({reason})"),
         _log, "TopUpNet status");
+
+    private static (string? code, string? message)? TryParseError(string body)
+    {
+        try
+        {
+            using var d = JsonDocument.Parse(body);
+            var r = d.RootElement;
+            return (JsonUtil.Str(r, "code"), JsonUtil.Str(r, "message"));
+        }
+        catch { return null; }
+    }
+
+    private static long ToPiasters(decimal egp) =>
+        (long)decimal.Round(egp * 100m, 0, MidpointRounding.AwayFromZero);
+
+    private void AddHeaders(HttpRequestMessage msg, string payload)
+    {
+        if (!string.IsNullOrEmpty(_opts.KeyId))
+            msg.Headers.Add("X-TopUpNet-KeyId", _opts.KeyId);
+        msg.Headers.Add("X-TopUpNet-Signature", Hmac.Sha256Hex(_opts.SigningKey, payload));
+    }
 }
