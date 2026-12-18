@@ -20,7 +20,9 @@ public sealed record ExecutePaymentRequest(
     string IdempotencyKey,
     Guid? AgentId = null,
     Guid? InquiryId = null,
-    string? InquiryReference = null);
+    string? InquiryReference = null,
+    bool SimulateFailure = false,
+    bool SimulateAsync = false);
 
 public sealed class PaymentService(
     PaymentDbContext payments,
@@ -36,7 +38,8 @@ public sealed class PaymentService(
     {
         var service = await catalog.GetServiceAsync(request.ServiceId, ct)
             ?? throw new KeyNotFoundException("The biller service is not available.");
-        if (!service.SupportsInquiry)
+        if (!service.SupportsInquiry &&
+            !string.Equals(service.BillerCode, "TOPUPNET", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException("This service does not support bill inquiry.");
         }
@@ -132,7 +135,9 @@ public sealed class PaymentService(
                 PaymentReference = payment.Reference,
                 BillAccountRef = payment.BillAccountRef,
                 Amount = payment.Amount,
-                InquiryReference = request.InquiryReference
+                InquiryReference = request.InquiryReference,
+                SimulateFailure = request.SimulateFailure,
+                SimulateAsync = request.SimulateAsync
             }, ct);
 
             payment.SetBillerReference(result.BillerReference);
@@ -257,7 +262,7 @@ public sealed class PaymentService(
             throw new ArgumentException("Refund amount is invalid or exceeds the refundable amount.");
         }
 
-        await wallet.ReleaseAsync(payment.Id, $"Refund: {reason}", ct);
+        await wallet.RefundAsync(payment.Id, amount, $"Refund: {reason}", ct);
         payment.TransitionTo(PaymentStatus.Refunded, "PAYMENT_REFUNDED", reason);
         await payments.SaveChangesAsync(ct);
         await bus.PublishAsync(new PaymentFailedEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,

@@ -39,6 +39,15 @@ public sealed class Agent
     public AccountStatus Status { get; set; }
 }
 
+public sealed class CustomerCredential
+{
+    public Guid CustomerId { get; set; }
+    public string Email { get; set; } = "";
+    public string PasswordHash { get; set; } = "";
+    public string PasswordSalt { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+}
+
 /// <summary>Append-only. Amount is signed: + credit, - debit.</summary>
 public sealed class LedgerEntry
 {

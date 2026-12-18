@@ -84,17 +84,31 @@ public static class FinanceEndpoints
 
         var wallet = new Wallet { Id = Guid.NewGuid(), Type = type };
         var id = Guid.NewGuid();
-        db.Wallets.Add(wallet);
-        if (type == WalletType.Customer)
+
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        try
         {
-            db.Customers.Add(new Customer { Id = id, WalletId = wallet.Id, FullName = name, Phone = phone });
+            db.Wallets.Add(wallet);
+            await db.SaveChangesAsync(ct);
+
+            if (type == WalletType.Customer)
+            {
+                db.Customers.Add(new Customer { Id = id, WalletId = wallet.Id, FullName = name, Phone = phone });
+            }
+            else
+            {
+                db.Agents.Add(new Agent { Id = id, WalletId = wallet.Id, FullName = name, Phone = phone });
+            }
+
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
         }
-        else
+        catch
         {
-            db.Agents.Add(new Agent { Id = id, WalletId = wallet.Id, FullName = name, Phone = phone });
+            await transaction.RollbackAsync(ct);
+            throw;
         }
 
-        await db.SaveChangesAsync(ct);
         return Results.Ok(new { id, walletId = wallet.Id });
     }
 }

@@ -30,7 +30,9 @@ var inquiries = new Dictionary<string, InquiryData>(
     StringComparer.OrdinalIgnoreCase)
 {
     ["12345"] = new("12345", "Sara Hassan", 35000),
-    ["67890"] = new("67890", "Omar Ali", 12550)
+    ["67890"] = new("67890", "Omar Ali", 12550),
+    ["123456"] = new("123456", "Sara Hassan", 35000),
+    ["678901"] = new("678901", "Omar Ali", 12550)
 };
 
 var payments = new ConcurrentDictionary<string, PaymentResponse>();

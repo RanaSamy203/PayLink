@@ -9,13 +9,15 @@ public class ElectroCoAdapter : IBillerAdapter
 {
     private readonly HttpClient _httpClient;
     private readonly IConfiguration _configuration;
+    private readonly ILogger<ElectroCoAdapter> _logger;
 
     public HttpClient HttpClient => _httpClient;
 
-    public ElectroCoAdapter(HttpClient httpClient, IConfiguration configuration)
+    public ElectroCoAdapter(HttpClient httpClient, IConfiguration configuration, ILogger<ElectroCoAdapter> logger)
     {
         _httpClient = httpClient;
         _configuration = configuration;
+        _logger = logger;
     }
 
     public async Task<BillerInquiryResult> InquireAsync(
@@ -30,30 +32,56 @@ public class ElectroCoAdapter : IBillerAdapter
         };
         AddSignature(message, body);
 
-        using var response = await _httpClient.SendAsync(message, cancellationToken);
-        var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-        if (!response.IsSuccessStatusCode)
+        HttpResponseMessage response;
+        string responseBody;
+        try
         {
+            response = await _httpClient.SendAsync(message, cancellationToken);
+            responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogWarning(ex, "ElectroCo inquiry request failed for meter reference {MeterRef}", request.BillAccountRef);
             return new BillerInquiryResult
             {
                 IsSuccess = false,
-                FailureReason = GetError(responseBody)
+                FailureReason = "ElectroCo service is temporarily unavailable."
             };
         }
-
-        var result = JsonSerializer.Deserialize<ElectroCoInquiryResponse>(
-            responseBody, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-        if (result is null)
+        catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
-            return new BillerInquiryResult { IsSuccess = false, FailureReason = "Invalid ElectroCo inquiry response." };
+            _logger.LogWarning(ex, "ElectroCo inquiry request timed out for meter reference {MeterRef}", request.BillAccountRef);
+            return new BillerInquiryResult
+            {
+                IsSuccess = false,
+                FailureReason = "ElectroCo service is temporarily unavailable."
+            };
         }
-
-        return new BillerInquiryResult
+        using (response)
         {
-            IsSuccess = true,
-            InquiryReference = result.InquiryRef,
-            Amount = Math.Round(result.OutstandingPiasters / 100m, 2)
-        };
+            if (!response.IsSuccessStatusCode)
+            {
+                return new BillerInquiryResult
+                {
+                    IsSuccess = false,
+                    FailureReason = GetError(responseBody)
+                };
+            }
+
+            var result = JsonSerializer.Deserialize<ElectroCoInquiryResponse>(
+                responseBody, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            if (result is null)
+            {
+                return new BillerInquiryResult { IsSuccess = false, FailureReason = "Invalid ElectroCo inquiry response." };
+            }
+
+            return new BillerInquiryResult
+            {
+                IsSuccess = true,
+                InquiryReference = result.InquiryRef,
+                Amount = Math.Round(result.OutstandingPiasters / 100m, 2)
+            };
+        }
     }
 
     public async Task<BillerPaymentResult> PayAsync(
@@ -72,37 +100,65 @@ public class ElectroCoAdapter : IBillerAdapter
         {
             Content = new StringContent(body, Encoding.UTF8, "application/json")
         };
+        if (request.SimulateFailure)
+            message.Headers.Add("X-Simulate-Failure", "true");
         AddSignature(message, body);
 
-        using var response = await _httpClient.SendAsync(message, cancellationToken);
-        var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-        if (!response.IsSuccessStatusCode)
+        HttpResponseMessage response;
+        string responseBody;
+        try
         {
+            response = await _httpClient.SendAsync(message, cancellationToken);
+            responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogWarning(ex, "ElectroCo payment request failed for payment reference {PaymentRef}", request.PaymentReference);
             return new BillerPaymentResult
             {
                 IsSuccess = false,
-                FailureReason = GetError(responseBody)
+                FailureReason = "ElectroCo service is temporarily unavailable."
             };
         }
-
-        var result = JsonSerializer.Deserialize<ElectroCoPaymentResponse>(
-            responseBody, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-        if (result is null)
+        catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
-            return new BillerPaymentResult { IsSuccess = false, FailureReason = "Invalid ElectroCo payment response." };
+            _logger.LogWarning(ex, "ElectroCo payment request timed out for payment reference {PaymentRef}", request.PaymentReference);
+            return new BillerPaymentResult
+            {
+                IsSuccess = false,
+                FailureReason = "ElectroCo service is temporarily unavailable."
+            };
         }
-
-        if (result.Status.Equals("Paid", StringComparison.OrdinalIgnoreCase))
+        using (response)
         {
-            return new BillerPaymentResult { IsSuccess = true, BillerReference = result.ProviderReference };
+            if (!response.IsSuccessStatusCode)
+            {
+                return new BillerPaymentResult
+                {
+                    IsSuccess = false,
+                    FailureReason = GetError(responseBody)
+                };
+            }
+
+            var result = JsonSerializer.Deserialize<ElectroCoPaymentResponse>(
+                responseBody, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            if (result is null)
+            {
+                return new BillerPaymentResult { IsSuccess = false, FailureReason = "Invalid ElectroCo payment response." };
+            }
+
+            if (result.Status.Equals("Paid", StringComparison.OrdinalIgnoreCase))
+            {
+                return new BillerPaymentResult { IsSuccess = true, BillerReference = result.ProviderReference };
+            }
+
+            return new BillerPaymentResult
+            {
+                IsSuccess = false,
+                BillerReference = result.ProviderReference,
+                FailureReason = result.Message
+            };
         }
-
-        return new BillerPaymentResult
-        {
-            IsSuccess = false,
-            BillerReference = result.ProviderReference,
-            FailureReason = result.Message
-        };
     }
 
     private void AddSignature(HttpRequestMessage message, string body)

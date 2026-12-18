@@ -13,6 +13,9 @@ public interface IWallet
 
     /// <summary>The payment failed: return the held money to the available balance.</summary>
     Task ReleaseAsync(Guid paymentId, string reason, CancellationToken ct = default);
+
+    /// <summary>The payment completed: credit a successful refund without releasing or recreating the original hold.</summary>
+    Task RefundAsync(Guid paymentId, decimal amount, string reason, CancellationToken ct = default);
 }
 
 public interface IFeeCalculator
