@@ -6,6 +6,7 @@ public enum AccountStatus { Active, Blocked }
 public enum Bucket { Available, Held }
 public enum EntryType { TopUp, Hold, Charge, FeeIncome, Commission, Refund }
 public enum HoldStatus { Active, Captured, Released }
+public enum FinancialTransactionType { TopUp, Hold, Capture, Release }
 public enum FeeRuleType { Fixed, Percentage, Tiered }
 
 public sealed class Wallet
@@ -52,6 +53,17 @@ public sealed class LedgerEntry
     public DateTime CreatedAt { get; set; }
 }
 
+public sealed class FinancialTransaction
+{
+    public Guid Id { get; set; }
+    public Guid WalletId { get; set; }
+    public Guid? PaymentId { get; set; }
+    public FinancialTransactionType Type { get; set; }
+    public decimal Amount { get; set; }
+    public string OperationKey { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+}
+
 public sealed class Hold
 {
     public Guid Id { get; set; }
@@ -62,6 +74,38 @@ public sealed class Hold
     public decimal Fee { get; set; }
     public HoldStatus Status { get; set; }
     public DateTime CreatedAt { get; set; }
+}
+
+public sealed class FraudVelocityState
+{
+    public Guid CustomerId { get; set; }
+    public DateTime? BlockedUntil { get; set; }
+}
+
+public sealed class FraudPaymentAttempt
+{
+    public Guid Id { get; set; }
+    public Guid CustomerId { get; set; }
+    public Guid WalletId { get; set; }
+    public Guid PaymentId { get; set; }
+    public Guid? AgentId { get; set; }
+    public decimal BillAmount { get; set; }
+    public decimal Fee { get; set; }
+    public DateTime AttemptedAt { get; set; }
+    public string? RejectionReason { get; set; }
+}
+
+public sealed class AuditLog
+{
+    public Guid Id { get; set; }
+    public Guid EventId { get; set; }
+    public Guid ActorId { get; set; }
+    public DateTime OccurredAt { get; set; }
+    public string Action { get; set; } = "";
+    public string EntityType { get; set; } = "";
+    public Guid EntityId { get; set; }
+    public string Details { get; set; } = "";
+    public string Reason { get; set; } = "";
 }
 
 public sealed class FeeRule

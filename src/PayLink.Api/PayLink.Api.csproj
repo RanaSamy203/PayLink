@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Modules\Catalog\Migrations\*.sql" />
+    <EmbeddedResource Include="Modules\Finance\Migrations\*.sql" />
   </ItemGroup>
 
   <ItemGroup>

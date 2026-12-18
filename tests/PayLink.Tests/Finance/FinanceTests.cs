@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using PayLink.Api.Modules.Finance;
 using PayLink.Contracts;
+using PayLink.Tests.TestSupport;
 
 namespace PayLink.Tests.Finance;
 
@@ -10,6 +11,7 @@ public class FinanceTests
     private readonly string _database = Guid.NewGuid().ToString();
     private readonly Customer _customer = new() { Id = Guid.NewGuid(), WalletId = Guid.NewGuid() };
     private readonly Agent _agent = new() { Id = Guid.NewGuid(), WalletId = Guid.NewGuid() };
+    private readonly ManualClock _clock = new(new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero));
 
     private sealed class Monitor : IOptionsMonitor<FinanceOptions>
     {
@@ -21,12 +23,15 @@ public class FinanceTests
     private FinanceDbContext Db() =>
         new(new DbContextOptionsBuilder<FinanceDbContext>().UseInMemoryDatabase(_database).Options);
 
-    private WalletService Service() => new(Db(), new Monitor(), TimeProvider.System);
+    private WalletService Service() => new(Db(), new Monitor(), _clock);
 
     private async Task SeedAsync(decimal balance)
     {
         await using var db = Db();
-        db.Wallets.AddRange(new Wallet { Id = _customer.WalletId }, new Wallet { Id = _agent.WalletId });
+        db.Wallets.AddRange(
+            new Wallet { Id = _customer.WalletId },
+            new Wallet { Id = _agent.WalletId },
+            new Wallet { Id = Wallet.PaylinkFeesId, Type = WalletType.PaylinkFees });
         db.Customers.Add(_customer);
         db.Agents.Add(_agent);
         await db.SaveChangesAsync();
@@ -95,6 +100,59 @@ public class FinanceTests
 
         Assert.Single(results, r => r.Success);
         Assert.Equal(new WalletBalance(40m, 60m), await Balance(_customer.WalletId));
+    }
+
+    [Fact]
+    public async Task Five_attempts_within_one_minute_trigger_a_persistent_ten_minute_block()
+    {
+        await SeedAsync(1000m);
+
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.True((await Service().HoldAsync(Request(5m))).Success);
+        }
+
+        var blocked = await Service().HoldAsync(Request(5m));
+        Assert.Equal("velocity limit exceeded", blocked.RejectionReason);
+        Assert.Equal("payment attempts temporarily blocked", (await Service().HoldAsync(Request(5m))).RejectionReason);
+
+        await using (var db = Db())
+        {
+            Assert.Equal(_clock.GetUtcNow().UtcDateTime.AddMinutes(10),
+                (await db.FraudVelocityStates.SingleAsync()).BlockedUntil);
+        }
+
+        _clock.Advance(TimeSpan.FromMinutes(11));
+        Assert.True((await Service().HoldAsync(Request(5m))).Success);
+    }
+
+    [Fact]
+    public async Task Top_up_and_hold_are_written_to_the_audit_log_once()
+    {
+        await SeedAsync(100m);
+        await Service().TopUpAsync(_customer.WalletId, 100m, "seed");
+        Assert.Equal(new WalletBalance(100m, 0m), await Balance(_customer.WalletId));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Service().TopUpAsync(_customer.WalletId, 101m, "seed"));
+
+        var request = Request(10m);
+
+        Assert.True((await Service().HoldAsync(request)).Success);
+        Assert.True((await Service().HoldAsync(request)).Success);
+
+        await using var db = Db();
+        Assert.Equal(1, await db.AuditLogs.CountAsync(x => x.Action == "WALLET_TOPPED_UP"));
+        Assert.Equal(1, await db.AuditLogs.CountAsync(x => x.Action == "PAYMENT_HELD"));
+        Assert.Equal(2, await db.Transactions.CountAsync());
+    }
+
+    [Fact]
+    public void Finance_sql_migrations_are_embedded_for_discovery()
+    {
+        var resources = typeof(FinanceModule).Assembly.GetManifestResourceNames();
+
+        Assert.Contains("PayLink.Api.Modules.Finance.Migrations.V001__create_finance_tables.sql", resources);
+        Assert.Contains("PayLink.Api.Modules.Finance.Migrations.V002__fraud_velocity_and_audit.sql", resources);
     }
 
     [Fact]
