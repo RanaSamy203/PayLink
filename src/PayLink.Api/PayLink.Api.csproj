@@ -30,6 +30,7 @@
   <ItemGroup>
     <ProjectReference Include="..\PayLink.Contracts\PayLink.Contracts.csproj" />
     <ProjectReference Include="..\PayLink.Infrastructure\PayLink.Infrastructure.csproj" />
+    <ProjectReference Include="..\PayLink.Billers\PayLink.Billers.csproj" />
   </ItemGroup>
 
 </Project>

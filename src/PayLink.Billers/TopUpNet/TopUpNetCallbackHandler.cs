@@ -24,7 +24,7 @@ public sealed class TopUpNetCallbackHandler
     {
         _sink = sink;
         _dedup = dedup;
-        _secret = options.Value.TopUpNet.CallbackSecret;
+        _secret = string.IsNullOrEmpty(options.Value.TopUpNet.CallbackSecret) ? options.Value.TopUpNet.SigningKey : options.Value.TopUpNet.CallbackSecret;
         _log = log;
     }
 
