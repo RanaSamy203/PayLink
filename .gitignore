@@ -5,3 +5,5 @@ obj/
 TestResults/
 **/TestResults/
 coverage/
+PartB_Billers/
+reports/
