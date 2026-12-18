@@ -1,6 +1,7 @@
 -- Notifications tables (module owner: Member 3). Names follow docs/design/er-diagram.mmd.
 -- notifications.payment_id has no foreign key: payments belong to another service (see docs/adr/0003).
 
+IF OBJECT_ID(N'message_templates', N'U') IS NULL
 CREATE TABLE message_templates (
     code VARCHAR(100) NOT NULL,
     channel VARCHAR(10) NOT NULL,
@@ -12,6 +13,7 @@ CREATE TABLE message_templates (
     CONSTRAINT ck_message_templates_event CHECK ([event] IN ('COMPLETED', 'FAILED', 'PROCESSING'))
 );
 
+IF OBJECT_ID(N'notifications', N'U') IS NULL
 CREATE TABLE notifications (
     id UNIQUEIDENTIFIER NOT NULL,
     payment_id UNIQUEIDENTIFIER NULL,
@@ -32,7 +34,9 @@ CREATE TABLE notifications (
     CONSTRAINT ck_notifications_attempts CHECK (attempts BETWEEN 0 AND 4)
 );
 
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_notifications_payment_id' AND object_id = OBJECT_ID(N'notifications'))
 CREATE INDEX ix_notifications_payment_id ON notifications (payment_id);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_notifications_retry' AND object_id = OBJECT_ID(N'notifications'))
 CREATE INDEX ix_notifications_retry ON notifications (status, next_retry_at);
 
 -- Shared with the Reconciliation service: the "consumer" column tells whose row it is.

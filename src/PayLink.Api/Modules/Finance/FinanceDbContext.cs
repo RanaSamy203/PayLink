@@ -42,8 +42,11 @@ public sealed class FinanceDbContext(DbContextOptions<FinanceDbContext> options)
         modelBuilder.Entity<LedgerEntry>(e =>
         {
             e.ToTable("ledger_entries");
-            e.Property(x => x.Bucket).HasConversion(new UpperSnakeEnumConverter<Bucket>());
-            e.Property(x => x.EntryType).HasConversion(new UpperSnakeEnumConverter<EntryType>());
+            e.Property(x => x.Bucket).HasConversion(new UpperSnakeEnumConverter<Bucket>()).HasMaxLength(10);
+            e.Property(x => x.EntryType).HasConversion(new UpperSnakeEnumConverter<EntryType>()).HasMaxLength(20);
+            e.Property(x => x.Description).HasMaxLength(500);
+            e.Property(x => x.OperationKey).HasMaxLength(200);
+            e.HasIndex(x => x.OperationKey).IsUnique();
         });
         modelBuilder.Entity<FinancialTransaction>(e =>
         {

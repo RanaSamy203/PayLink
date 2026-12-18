@@ -47,6 +47,13 @@ public sealed class SqlServerFinanceTests
                 "PayLink.Api.Modules.Finance.Migrations.",
                 NullLogger.Instance);
 
+            await DatabaseMigrator.MigrateAsync(
+                connectionString,
+                typeof(FinanceModule).Assembly,
+                "finance",
+                "PayLink.Api.Modules.Finance.Migrations.",
+                NullLogger.Instance);
+
             var financeOptions = new DbContextOptionsBuilder<FinanceDbContext>().UseSqlServer(connectionString).Options;
             await using (var paymentDb = new PaymentDbContext(
                 new DbContextOptionsBuilder<PaymentDbContext>().UseSqlServer(connectionString).Options))

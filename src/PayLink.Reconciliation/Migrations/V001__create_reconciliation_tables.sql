@@ -2,6 +2,7 @@
 -- (see docs/adr/0003): billers are referred to by biller_code and payments by payment_reference, with no foreign
 -- keys to other services' tables; reconciliation_payments is a copy of the payments built from the payment events.
 
+IF OBJECT_ID(N'reconciliation_payments', N'U') IS NULL
 CREATE TABLE reconciliation_payments (
     reference VARCHAR(100) NOT NULL,
     biller_code VARCHAR(50) NOT NULL,
@@ -13,8 +14,10 @@ CREATE TABLE reconciliation_payments (
     CONSTRAINT ck_reconciliation_payments_status CHECK (status IN ('COMPLETED', 'FAILED', 'UNKNOWN'))
 );
 
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_reconciliation_payments_biller_date' AND object_id = OBJECT_ID(N'reconciliation_payments'))
 CREATE INDEX ix_reconciliation_payments_biller_date ON reconciliation_payments (biller_code, payment_date);
 
+IF OBJECT_ID(N'settlement_files', N'U') IS NULL
 CREATE TABLE settlement_files (
     id UNIQUEIDENTIFIER NOT NULL,
     biller_code VARCHAR(50) NOT NULL,
@@ -25,6 +28,7 @@ CREATE TABLE settlement_files (
     CONSTRAINT uq_settlement_files_biller_date UNIQUE (biller_code, settlement_date)
 );
 
+IF OBJECT_ID(N'settlement_records', N'U') IS NULL
 CREATE TABLE settlement_records (
     id UNIQUEIDENTIFIER NOT NULL,
     settlement_file_id UNIQUEIDENTIFIER NOT NULL,
@@ -37,8 +41,10 @@ CREATE TABLE settlement_records (
     CONSTRAINT ck_settlement_records_status CHECK (biller_status IN ('SUCCESS', 'FAILED'))
 );
 
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_settlement_records_file' AND object_id = OBJECT_ID(N'settlement_records'))
 CREATE INDEX ix_settlement_records_file ON settlement_records (settlement_file_id);
 
+IF OBJECT_ID(N'reconciliation_reports', N'U') IS NULL
 CREATE TABLE reconciliation_reports (
     id UNIQUEIDENTIFIER NOT NULL,
     settlement_file_id UNIQUEIDENTIFIER NOT NULL,
@@ -54,6 +60,7 @@ CREATE TABLE reconciliation_reports (
     CONSTRAINT ck_reconciliation_reports_status CHECK (status IN ('COMPLETE', 'INCOMPLETE'))
 );
 
+IF OBJECT_ID(N'reconciliation_differences', N'U') IS NULL
 CREATE TABLE reconciliation_differences (
     id UNIQUEIDENTIFIER NOT NULL,
     report_id UNIQUEIDENTIFIER NOT NULL,
@@ -66,6 +73,7 @@ CREATE TABLE reconciliation_differences (
     CONSTRAINT ck_reconciliation_differences_type CHECK (type IN ('MISSING_AT_PAYLINK', 'MISSING_AT_BILLER', 'AMOUNT_MISMATCH', 'STATUS_MISMATCH'))
 );
 
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_reconciliation_differences_report' AND object_id = OBJECT_ID(N'reconciliation_differences'))
 CREATE INDEX ix_reconciliation_differences_report ON reconciliation_differences (report_id);
 
 -- Shared with the Notifications service: the "consumer" column tells whose row it is.
