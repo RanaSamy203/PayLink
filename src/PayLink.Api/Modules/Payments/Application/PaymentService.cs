@@ -20,7 +20,9 @@ public sealed record ExecutePaymentRequest(
     string IdempotencyKey,
     Guid? AgentId = null,
     Guid? InquiryId = null,
-    string? InquiryReference = null);
+    string? InquiryReference = null,
+    bool SimulateFailure = false,
+    bool SimulateAsync = false);
 
 public sealed class PaymentService(
     PaymentDbContext payments,
@@ -36,7 +38,8 @@ public sealed class PaymentService(
     {
         var service = await catalog.GetServiceAsync(request.ServiceId, ct)
             ?? throw new KeyNotFoundException("The biller service is not available.");
-        if (!service.SupportsInquiry)
+        if (!service.SupportsInquiry &&
+            !string.Equals(service.BillerCode, "TOPUPNET", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException("This service does not support bill inquiry.");
         }
@@ -132,7 +135,9 @@ public sealed class PaymentService(
                 PaymentReference = payment.Reference,
                 BillAccountRef = payment.BillAccountRef,
                 Amount = payment.Amount,
-                InquiryReference = request.InquiryReference
+                InquiryReference = request.InquiryReference,
+                SimulateFailure = request.SimulateFailure,
+                SimulateAsync = request.SimulateAsync
             }, ct);
 
             payment.SetBillerReference(result.BillerReference);
@@ -182,6 +187,40 @@ public sealed class PaymentService(
             .Include(p => p.StatusChanges)
             .SingleOrDefaultAsync(p => p.Reference == reference, ct);
 
+    public async Task<Payment?> GetByIdAsync(Guid id, CancellationToken ct = default) =>
+        await payments.Payments.AsNoTracking()
+            .Include(p => p.StatusChanges)
+            .SingleOrDefaultAsync(p => p.Id == id, ct);
+
+    public async Task<Payment?> GetByReferenceAsync(string reference, CancellationToken ct = default) =>
+        await payments.Payments.AsTracking()
+            .Include(p => p.StatusChanges)
+            .SingleOrDefaultAsync(p => p.Reference == reference, ct);
+
+    public async Task<bool> ApplyResultAsync(Payment payment, BillerPaymentResult result, string source, CancellationToken ct = default)
+    {
+        if (payment.Status is PaymentStatus.Completed or PaymentStatus.Failed or PaymentStatus.Refunded)
+        {
+            return false;
+        }
+
+        if (result.IsSuccess)
+        {
+            await wallet.CompleteAsync(payment.Id, ct);
+            payment.SetBillerReference(result.BillerReference);
+            payment.TransitionTo(PaymentStatus.Completed, "PAYMENT_COMPLETED");
+        }
+        else
+        {
+            await wallet.ReleaseAsync(payment.Id, result.FailureReason ?? $"{source} payment failed", ct);
+            payment.SetBillerReference(result.BillerReference);
+            payment.TransitionTo(PaymentStatus.Failed, "PAYMENT_FAILED", result.FailureReason);
+        }
+
+        await payments.SaveChangesAsync(ct);
+        return true;
+    }
+
     public async Task BlockCustomerAsync(Guid customerId, Guid actorId, string reason, CancellationToken ct = default)
     {
         var customer = await finance.Customers.SingleAsync(c => c.Id == customerId, ct);
@@ -223,7 +262,7 @@ public sealed class PaymentService(
             throw new ArgumentException("Refund amount is invalid or exceeds the refundable amount.");
         }
 
-        await wallet.ReleaseAsync(payment.Id, $"Refund: {reason}", ct);
+        await wallet.RefundAsync(payment.Id, amount, $"Refund: {reason}", ct);
         payment.TransitionTo(PaymentStatus.Refunded, "PAYMENT_REFUNDED", reason);
         await payments.SaveChangesAsync(ct);
         await bus.PublishAsync(new PaymentFailedEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,

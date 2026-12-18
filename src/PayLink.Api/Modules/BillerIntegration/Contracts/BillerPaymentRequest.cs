@@ -9,4 +9,8 @@ public class BillerPaymentRequest
     public decimal Amount { get; set; }
 
     public string? InquiryReference { get; set; }
+
+    public bool SimulateFailure { get; set; }
+
+    public bool SimulateAsync { get; set; }
 }

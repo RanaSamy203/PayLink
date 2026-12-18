@@ -166,6 +166,50 @@ public sealed class WalletService(
     public Task ReleaseAsync(Guid paymentId, string reason, CancellationToken ct = default) =>
         SettleAsync(paymentId, HoldStatus.Released, reason, ct);
 
+    public async Task RefundAsync(Guid paymentId, decimal amount, string reason, CancellationToken ct = default)
+    {
+        if (amount <= 0 || Money.Round(amount) != amount)
+            throw new ArgumentException("The refund amount must be positive with at most 2 decimals.", nameof(amount));
+
+        var walletId = await db.Holds
+            .Where(h => h.PaymentId == paymentId)
+            .Select(h => (Guid?)h.WalletId)
+            .FirstOrDefaultAsync(ct)
+            ?? throw new InvalidOperationException($"No hold for payment {paymentId}.");
+
+        await LockedAsync(walletId, async () =>
+        {
+            var hold = await db.Holds.SingleAsync(h => h.PaymentId == paymentId, ct);
+            if (hold.Status != HoldStatus.Captured)
+                throw new InvalidOperationException($"Refund requires a captured hold, but the hold is {hold.Status}.");
+
+            var key = $"REFUND:{paymentId}:{amount}:IN";
+            var existing = await db.LedgerEntries.SingleOrDefaultAsync(e => e.OperationKey == key, ct);
+            if (existing is not null)
+            {
+                if (existing.Amount != amount)
+                    throw new InvalidOperationException("The refund request was already used with a different amount.");
+                return (AdminActionPerformedEvent?)null;
+            }
+
+            var refunded = await db.LedgerEntries
+                .Where(e => e.PaymentId == paymentId && e.EntryType == EntryType.Refund)
+                .SumAsync(e => e.Amount, ct);
+            var alreadyRefunded = Math.Abs(refunded);
+            var refundTotal = hold.BillAmount + hold.Fee;
+            if (alreadyRefunded + amount > refundTotal)
+                throw new ArgumentException("Refund amount exceeds the refundable payment total.", nameof(amount));
+
+            Add(walletId, paymentId, amount, Bucket.Available, EntryType.Refund,
+                reason, key);
+            var audit = CreateAudit(Guid.Empty, "PAYMENT_REFUND", "payment", paymentId,
+                $"amount={amount}", reason);
+            db.AuditLogs.Add(ToAuditLog(audit));
+            await db.SaveChangesAsync(ct);
+            return (AdminActionPerformedEvent?)audit;
+        }, ct);
+    }
+
     private async Task SettleAsync(Guid paymentId, HoldStatus target, string reason, CancellationToken ct)
     {
         var walletId = await db.Holds.Where(h => h.PaymentId == paymentId).Select(h => (Guid?)h.WalletId).FirstOrDefaultAsync(ct)

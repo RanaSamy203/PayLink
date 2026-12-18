@@ -1,4 +1,18 @@
 services:
+  paylink-web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: "http://localhost:8080"
+    image: paylink/web:latest
+    container_name: paylink-web
+    ports:
+      - "3000:80"
+    depends_on:
+      paylink-api:
+        condition: service_healthy
+
   paylink-api:
     build:
       context: .
@@ -18,10 +32,16 @@ services:
       # Biller base URLs and timeouts live in the catalog (seed V002), not here. Only the signing keys come from configuration.
       Billers__ElectroCo__KeyId: "${BILLER_SIGNING_KEY_ID:-paylink-dev}"
       Billers__ElectroCo__Secret: "${ELECTROCO_SIGNING_SECRET:-PayLink_Local_Development_Secret_2026!}"
+      Billers__ElectroCo__BaseUrl: "http://electroco-mock:8080"
+      Billers__ElectroCo__LocalBaseUrl: "http://localhost:8083"
       Billers__AquaCo__KeyId: "${BILLER_SIGNING_KEY_ID:-paylink-dev}"
       Billers__AquaCo__Secret: "${AQUACO_SIGNING_SECRET:-PayLink_Aqua_Local_Development_Secret_2026!}"
+      Billers__AquaCo__BaseUrl: "http://aquaco-mock:8080"
+      Billers__AquaCo__LocalBaseUrl: "http://localhost:8092"
       Billers__TopUpNet__KeyId: "${BILLER_SIGNING_KEY_ID:-paylink-dev}"
       Billers__TopUpNet__Secret: "${TOPUPNET_SIGNING_SECRET:-PayLink_TopUpNet_Local_Development_Secret_2026!}"
+      Billers__TopUpNet__BaseUrl: "http://topupnet-mock:8080"
+      Billers__TopUpNet__LocalBaseUrl: "http://localhost:8093"
     depends_on:
       sqlserver:
         condition: service_healthy
@@ -106,7 +126,7 @@ services:
     image: paylink/electroco-mock:latest
     container_name: paylink-electroco-mock
     ports:
-      - "8091:8080"
+      - "8083:8080"
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       ASPNETCORE_HTTP_PORTS: 8080
