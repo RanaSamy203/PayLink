@@ -22,7 +22,7 @@ This starts eight containers:
 | `paylink-api` | The PayLink API: accounts, catalog, payments (Swagger UI at `/swagger`, health at `/health`) | http://localhost:8080 |
 | `paylink-notifications` | Notifications service: sends SMS and push messages when it receives payment events | http://localhost:8081 (`/swagger`) |
 | `paylink-reconciliation` | Reconciliation service: compares settlement files with the payments | http://localhost:8082 (`/swagger`) |
-| `paylink-electroco-mock` | Mock biller ElectroCo (electricity, REST JSON, signed requests) | http://localhost:8091 (`/health`) |
+| `paylink-electroco-mock` | Mock biller ElectroCo (electricity, REST JSON, signed requests) | http://localhost:8083 (`/health`) |
 | `paylink-aquaco-mock` | Mock biller AquaCo (water) | http://localhost:8092 (`/health`) |
 | `paylink-topupnet-mock` | Mock biller TopUpNet (mobile top-up, can answer asynchronously with a callback) | http://localhost:8093 (`/health`) |
 | `paylink-database` | SQL Server 2022 (Developer edition) | `localhost,1433`, user `sa` |

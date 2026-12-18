@@ -19,6 +19,7 @@ public sealed class FinanceDbContext(DbContextOptions<FinanceDbContext> options)
     public DbSet<FeeRule> FeeRules => Set<FeeRule>();
     public DbSet<FeeTier> FeeTiers => Set<FeeTier>();
     public DbSet<Promotion> Promotions => Set<Promotion>();
+    public DbSet<CustomerCredential> CustomerCredentials => Set<CustomerCredential>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -33,17 +34,37 @@ public sealed class FinanceDbContext(DbContextOptions<FinanceDbContext> options)
             e.ToTable("customers");
             e.Property(x => x.VerificationLevel).HasConversion(new UpperSnakeEnumConverter<VerificationLevel>());
             e.Property(x => x.Status).HasConversion(new UpperSnakeEnumConverter<AccountStatus>());
+            e.HasOne<Wallet>()
+                .WithOne()
+                .HasForeignKey<Customer>(x => x.WalletId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
         modelBuilder.Entity<Agent>(e =>
         {
             e.ToTable("agents");
             e.Property(x => x.Status).HasConversion(new UpperSnakeEnumConverter<AccountStatus>());
+            e.HasOne<Wallet>()
+                .WithOne()
+                .HasForeignKey<Agent>(x => x.WalletId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<CustomerCredential>(e =>
+        {
+            e.ToTable("customer_credentials");
+            e.HasKey(x => x.CustomerId);
+            e.Property(x => x.Email).HasMaxLength(320).IsUnicode(false);
+            e.Property(x => x.PasswordHash).HasMaxLength(88).IsUnicode(false);
+            e.Property(x => x.PasswordSalt).HasMaxLength(44).IsUnicode(false);
+            e.HasIndex(x => x.Email).IsUnique();
         });
         modelBuilder.Entity<LedgerEntry>(e =>
         {
             e.ToTable("ledger_entries");
-            e.Property(x => x.Bucket).HasConversion(new UpperSnakeEnumConverter<Bucket>());
-            e.Property(x => x.EntryType).HasConversion(new UpperSnakeEnumConverter<EntryType>());
+            e.Property(x => x.Bucket).HasConversion(new UpperSnakeEnumConverter<Bucket>()).HasMaxLength(10);
+            e.Property(x => x.EntryType).HasConversion(new UpperSnakeEnumConverter<EntryType>()).HasMaxLength(20);
+            e.Property(x => x.Description).HasMaxLength(500);
+            e.Property(x => x.OperationKey).HasMaxLength(200);
+            e.HasIndex(x => x.OperationKey).IsUnique();
         });
         modelBuilder.Entity<FinancialTransaction>(e =>
         {

@@ -2,8 +2,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
-using PayLink.Billers.Contracts;
 using LegacyContracts = PayLink.Api.Modules.BillerIntegration.Contracts;
+using PayLink.Billers.Contracts;
 using PayLink.Api.Modules.Finance;
 using PayLink.Api.Modules.Payments.Domain;
 using PayLink.Api.Modules.Payments.Infrastructure.Persistence;
@@ -20,7 +20,9 @@ public sealed record ExecutePaymentRequest(
     string IdempotencyKey,
     Guid? AgentId = null,
     Guid? InquiryId = null,
-    string? InquiryReference = null);
+    string? InquiryReference = null,
+    bool SimulateFailure = false,
+    bool SimulateAsync = false);
 
 public sealed class PaymentService(
     PaymentDbContext payments,
@@ -36,13 +38,14 @@ public sealed class PaymentService(
     {
         var service = await catalog.GetServiceAsync(request.ServiceId, ct)
             ?? throw new KeyNotFoundException("The biller service is not available.");
-        if (!service.SupportsInquiry)
+        if (!service.SupportsInquiry &&
+            !string.Equals(service.BillerCode, "TOPUPNET", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException("This service does not support bill inquiry.");
         }
 
         var adapter = adapters.Create(service.BillerCode);
-        var result = await adapter.InquireAsync(new BillInquiryRequest(request.BillAccountRef.Trim()), ct);
+        var result = await adapter.InquireAsync(new PayLink.Billers.Contracts.BillInquiryRequest(request.BillAccountRef.Trim()), ct);
         return new LegacyContracts.BillerInquiryResult
         {
             IsSuccess = result.Found,
@@ -50,6 +53,7 @@ public sealed class PaymentService(
             Amount = result.Amount,
             FailureReason = result.Message ?? result.ErrorCode
         };
+
     }
 
     public async Task<Payment> ExecuteAsync(ExecutePaymentRequest request, CancellationToken ct = default)
@@ -166,7 +170,7 @@ public sealed class PaymentService(
             }
         }
         catch (OperationCanceledException)
-
+ when (!ct.IsCancellationRequested)
         {
             await MarkUnknownAsync(payment, customer, service, "Biller call timed out.", ct);
         }
@@ -177,7 +181,6 @@ public sealed class PaymentService(
 
         return payment;
     }
-
 
     public async Task OnBillerOutcomeAsync(string paymentReference, BillerPaymentStatus status,
         string? errorCode, string? message, CancellationToken ct = default)
@@ -223,6 +226,40 @@ public sealed class PaymentService(
             .Include(p => p.StatusChanges)
             .SingleOrDefaultAsync(p => p.Reference == reference, ct);
 
+    public async Task<Payment?> GetByIdAsync(Guid id, CancellationToken ct = default) =>
+        await payments.Payments.AsNoTracking()
+            .Include(p => p.StatusChanges)
+            .SingleOrDefaultAsync(p => p.Id == id, ct);
+
+    public async Task<Payment?> GetByReferenceAsync(string reference, CancellationToken ct = default) =>
+        await payments.Payments.AsTracking()
+            .Include(p => p.StatusChanges)
+            .SingleOrDefaultAsync(p => p.Reference == reference, ct);
+
+    public async Task<bool> ApplyResultAsync(Payment payment, LegacyContracts.BillerPaymentResult result, string source, CancellationToken ct = default)
+    {
+        if (payment.Status is PaymentStatus.Completed or PaymentStatus.Failed or PaymentStatus.Refunded)
+        {
+            return false;
+        }
+
+        if (result.IsSuccess)
+        {
+            await wallet.CompleteAsync(payment.Id, ct);
+            payment.SetBillerReference(result.BillerReference);
+            payment.TransitionTo(PaymentStatus.Completed, "PAYMENT_COMPLETED");
+        }
+        else
+        {
+            await wallet.ReleaseAsync(payment.Id, result.FailureReason ?? $"{source} payment failed", ct);
+            payment.SetBillerReference(result.BillerReference);
+            payment.TransitionTo(PaymentStatus.Failed, "PAYMENT_FAILED", result.FailureReason);
+        }
+
+        await payments.SaveChangesAsync(ct);
+        return true;
+    }
+
     public async Task BlockCustomerAsync(Guid customerId, Guid actorId, string reason, CancellationToken ct = default)
     {
         var customer = await finance.Customers.SingleAsync(c => c.Id == customerId, ct);
@@ -264,7 +301,7 @@ public sealed class PaymentService(
             throw new ArgumentException("Refund amount is invalid or exceeds the refundable amount.");
         }
 
-        await wallet.ReleaseAsync(payment.Id, $"Refund: {reason}", ct);
+        await wallet.RefundAsync(payment.Id, amount, $"Refund: {reason}", ct);
         payment.TransitionTo(PaymentStatus.Refunded, "PAYMENT_REFUNDED", reason);
         await payments.SaveChangesAsync(ct);
         await bus.PublishAsync(new PaymentFailedEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,
