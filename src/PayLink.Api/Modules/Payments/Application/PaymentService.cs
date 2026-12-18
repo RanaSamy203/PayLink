@@ -132,7 +132,7 @@ public sealed class PaymentService(
             var adapter = adapters.Create(service.BillerCode);
             var result = await adapter.PayAsync(new BillerPaymentRequest(payment.Reference, payment.BillAccountRef, payment.Amount), ct);
 
-                        payment.SetBillerReference(result.BillerReference);
+            payment.SetBillerReference(result.BillerReference);
             switch (result.Status)
             {
                 case BillerPaymentStatus.Confirmed:
