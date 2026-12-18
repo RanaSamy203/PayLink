@@ -7,6 +7,8 @@ using PayLink.Api.Modules.BillerIntegration.Adapters.ElectroCo;
 using PayLink.Api.Modules.BillerIntegration.Adapters.TopUpNet;
 using PayLink.Api.Modules.Catalog;
 using PayLink.Api.Modules.Finance;
+using PayLink.Api.Modules.Payments;
+using PayLink.Api.Modules.Payments.Application;
 using PayLink.Api.Modules.Payments.Infrastructure.Persistence;
 using PayLink.Infrastructure.Messaging;
 using PayLink.Infrastructure.Persistence;
@@ -35,7 +37,10 @@ builder.Services.AddFinanceModule(builder.Configuration);
 // Payments uses the same database as the other modules ("Default" connection string).
 // The fallback keeps the old local setting for a machine that has no ConnectionStrings:Default.
 builder.Services.AddDbContext<PaymentDbContext>(options =>
-    options.UseSqlServer(connectionString ?? "Server=localhost;Database=paylink_tmp;Trusted_Connection=True;TrustServerCertificate=True"));
+    options
+        .UseSqlServer(connectionString ?? "Server=localhost;Database=paylink_tmp;Trusted_Connection=True;TrustServerCertificate=True")
+        .ConfigureWarnings(warnings => warnings.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.PendingModelChangesWarning)));
+builder.Services.AddScoped<PaymentService>();
 
 var app = builder.Build();
 
@@ -55,6 +60,7 @@ app.MapGet("/", () => "Hello World!");
 app.MapHealthChecks("/health");
 app.MapCatalogEndpoints();
 app.MapFinanceEndpoints();
+app.MapPaymentEndpoints();
 
 if (app.Environment.IsDevelopment())
 {

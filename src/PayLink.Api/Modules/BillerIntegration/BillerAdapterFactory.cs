@@ -26,6 +26,17 @@ public class BillerAdapterFactory
     {
         ArgumentNullException.ThrowIfNull(service);
 
+        if (Uri.TryCreate(service.BaseUrl, UriKind.Absolute, out var baseUri))
+        {
+            var runningInContainer = File.Exists("/.dockerenv");
+            var adapterBaseUrl = !runningInContainer &&
+                baseUri.Host.Equals("electroco-mock", StringComparison.OrdinalIgnoreCase)
+                    ? "http://localhost:8091"
+                    : service.BaseUrl;
+            _electroCoAdapter.HttpClient.BaseAddress = new Uri(adapterBaseUrl.TrimEnd('/') + "/");
+            _electroCoAdapter.HttpClient.Timeout = TimeSpan.FromSeconds(service.TimeoutSeconds);
+        }
+
         return service.BillerCode.Trim().ToLowerInvariant() switch
         {
             "electroco" => _electroCoAdapter,

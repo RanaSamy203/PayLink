@@ -182,6 +182,40 @@ public sealed class PaymentService(
             .Include(p => p.StatusChanges)
             .SingleOrDefaultAsync(p => p.Reference == reference, ct);
 
+    public async Task<Payment?> GetByIdAsync(Guid id, CancellationToken ct = default) =>
+        await payments.Payments.AsNoTracking()
+            .Include(p => p.StatusChanges)
+            .SingleOrDefaultAsync(p => p.Id == id, ct);
+
+    public async Task<Payment?> GetByReferenceAsync(string reference, CancellationToken ct = default) =>
+        await payments.Payments.AsTracking()
+            .Include(p => p.StatusChanges)
+            .SingleOrDefaultAsync(p => p.Reference == reference, ct);
+
+    public async Task<bool> ApplyResultAsync(Payment payment, BillerPaymentResult result, string source, CancellationToken ct = default)
+    {
+        if (payment.Status is PaymentStatus.Completed or PaymentStatus.Failed or PaymentStatus.Refunded)
+        {
+            return false;
+        }
+
+        if (result.IsSuccess)
+        {
+            await wallet.CompleteAsync(payment.Id, ct);
+            payment.SetBillerReference(result.BillerReference);
+            payment.TransitionTo(PaymentStatus.Completed, "PAYMENT_COMPLETED");
+        }
+        else
+        {
+            await wallet.ReleaseAsync(payment.Id, result.FailureReason ?? $"{source} payment failed", ct);
+            payment.SetBillerReference(result.BillerReference);
+            payment.TransitionTo(PaymentStatus.Failed, "PAYMENT_FAILED", result.FailureReason);
+        }
+
+        await payments.SaveChangesAsync(ct);
+        return true;
+    }
+
     public async Task BlockCustomerAsync(Guid customerId, Guid actorId, string reason, CancellationToken ct = default)
     {
         var customer = await finance.Customers.SingleAsync(c => c.Id == customerId, ct);
