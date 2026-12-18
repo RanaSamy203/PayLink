@@ -33,7 +33,8 @@ internal static class T
     public static IOptions<BillersOptions> Opts(Action<BillersOptions>? tweak = null)
     {
         var o = new BillersOptions();
-        o.ElectroCo.SigningKey = "electro-key";
+        o.ElectroCo.KeyId = "electro-key-id";
+        o.ElectroCo.KeyId = "electro-key-id"; o.ElectroCo.SigningKey = "electro-key";
         o.TopUpNet.CallbackSecret = "topup-secret";
         tweak?.Invoke(o);
         return Options.Create(o);

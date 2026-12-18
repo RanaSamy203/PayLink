@@ -14,6 +14,7 @@ public sealed class ElectroCoOptions
     public string BaseUrl { get; set; } = "http://electroco-mock:8080/";
     /// <summary>1 = old API, 2 = new API (piasters + signed requests).</summary>
     public int ApiVersion { get; set; } = 1;
+    public string KeyId { get; set; } = "";
     public string SigningKey { get; set; } = "";
 }
 

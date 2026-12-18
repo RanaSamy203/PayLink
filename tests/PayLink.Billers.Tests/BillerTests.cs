@@ -59,27 +59,30 @@ public class ElectroCoTests
     [Fact]
     public async Task V2_sends_piasters_and_valid_signature()
     {
-        string? body = null; string? sig = null;
+        string? body = null; string? sig = null; string? keyId = null;
         var adapter = Make(T.Client(async (req, _) =>
         {
             body = await req.Content!.ReadAsStringAsync();
-            sig = req.Headers.GetValues("X-Signature").Single();
-            return T.Json("""{"result":"PAID","transaction_id":"E-2"}""");
+            sig = req.Headers.GetValues("X-ElectroCo-Signature").Single();
+            keyId = req.Headers.GetValues("X-ElectroCo-KeyId").Single();
+            return T.Json("""{"paymentRef":"PAY-1","status":"Paid","transactionId":"E-2","message":"Payment confirmed."}""");
         }), o => { o.ElectroCo.ApiVersion = 2; });
 
         var result = await adapter.PayAsync(Pay);
 
         Assert.Equal(BillerPaymentStatus.Confirmed, result.Status);
         using var d = JsonDocument.Parse(body!);
-        Assert.Equal(35250, d.RootElement.GetProperty("amount_piasters").GetInt64());
-        Assert.Equal("PAY-1", d.RootElement.GetProperty("request_id").GetString());
+        Assert.Equal(35250, d.RootElement.GetProperty("amountPiasters").GetInt64());
+        Assert.Equal("PAY-1", d.RootElement.GetProperty("paymentRef").GetString());
+        Assert.Equal("123456", d.RootElement.GetProperty("meterRef").GetString());
         Assert.Equal(T.Sign("electro-key", body!), sig);
+        Assert.Equal("electro-key-id", keyId);
     }
 
     [Fact]
     public async Task V2_inquiry_converts_piasters_to_pounds()
     {
-        var adapter = Make(T.Client(_ => T.Json("""{"found":true,"amount_piasters":35000,"bill_id":"B1"}""")),
+        var adapter = Make(T.Client(_ => T.Json("""{"inquiryRef":"I1","meterRef":"123456","customerName":"Test Customer","outstandingPiasters":35000,"currency":"EGP","status":"Outstanding"}""")),
             o => o.ElectroCo.ApiVersion = 2);
 
         var result = await adapter.InquireAsync(new BillInquiryRequest("123456"));
@@ -87,6 +90,7 @@ public class ElectroCoTests
         Assert.True(result.Found);
         Assert.Equal(350.00m, result.Amount);
     }
+
 
     [Fact]
     public void V2_without_signing_key_fails_at_startup()

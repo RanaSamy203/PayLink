@@ -23,7 +23,7 @@ public sealed class ElectroCoAdapter : IBillerAdapter
         _protocol = o.ElectroCo.ApiVersion switch
         {
             1 => new ElectroCoV1Protocol(),
-            2 => new ElectroCoV2Protocol(o.ElectroCo.SigningKey),
+            2 => new ElectroCoV2Protocol(o.ElectroCo.KeyId, o.ElectroCo.SigningKey),
             var v => throw new InvalidOperationException($"Unsupported ElectroCo API version {v}.")
         };
     }
