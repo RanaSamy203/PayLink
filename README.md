@@ -15,19 +15,24 @@ From a clean clone:
 docker compose up --build
 ```
 
-This starts five containers:
+This starts eight containers:
 
 | Container | What it is | Address |
 |---|---|---|
 | `paylink-api` | The PayLink API: accounts, catalog, payments (Swagger UI at `/swagger`, health at `/health`) | http://localhost:8080 |
 | `paylink-notifications` | Notifications service: sends SMS and push messages when it receives payment events | http://localhost:8081 (`/swagger`) |
 | `paylink-reconciliation` | Reconciliation service: compares settlement files with the payments | http://localhost:8082 (`/swagger`) |
+| `paylink-electroco-mock` | Mock biller ElectroCo (electricity, REST JSON, signed requests) | http://localhost:8091 (`/health`) |
+| `paylink-aquaco-mock` | Mock biller AquaCo (water) | http://localhost:8092 (`/health`) |
+| `paylink-topupnet-mock` | Mock biller TopUpNet (mobile top-up, can answer asynchronously with a callback) | http://localhost:8093 (`/health`) |
 | `paylink-database` | SQL Server 2022 (Developer edition) | `localhost,1433`, user `sa` |
 | `paylink-broker` | RabbitMQ message broker (event bus) | `localhost:5672`, management page http://localhost:15672 |
 
 The API waits until the database and the broker pass their health checks, and the two services wait for the API, which can take up to a minute on the first start. On start it creates the `PayLink` database and applies the SQL migration scripts. When it is up, http://localhost:8080 returns `Hello World!` and http://localhost:8080/health returns `Healthy`.
 
 Stop everything with `docker compose down`. Add `-v` to also delete the database volume.
+
+The mock billers and their controls for the hard cases (delay, failure, repeated callback) are described in [docs/mocks.md](docs/mocks.md).
 
 ### Try the event flow
 
