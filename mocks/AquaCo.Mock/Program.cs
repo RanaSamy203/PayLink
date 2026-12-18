@@ -163,10 +163,33 @@ app.MapPost("/api/v2/payments", async (HttpRequest request) =>
 
     var stored = payments.GetOrAdd(input.PaymentRef, result);
 
+    await SimulateDelayAsync(request);
+
     return Results.Ok(stored);
 });
 
 app.Run();
+
+// Slow biller simulation: header X-Simulate-Delay-Seconds (1 to 60).
+// The payment is already recorded when the delay starts, so a caller that gave up
+// can ask again with the same PaymentRef and gets the recorded result.
+static async Task SimulateDelayAsync(HttpRequest request)
+{
+    if (int.TryParse(request.Headers["X-Simulate-Delay-Seconds"], out var seconds)
+        && seconds is > 0 and <= 60)
+    {
+        try
+        {
+            await Task.Delay(
+                TimeSpan.FromSeconds(seconds),
+                request.HttpContext.RequestAborted);
+        }
+        catch (OperationCanceledException)
+        {
+            // The caller closed the connection (its timeout). Nothing else to do.
+        }
+    }
+}
 
 // Signature Validation
 static async Task<bool> HasValidSignature(

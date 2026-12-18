@@ -12,6 +12,8 @@ builder.Services.ConfigureHttpJsonOptions(options =>
         JsonNamingPolicy.CamelCase;
 });
 
+builder.Services.AddHttpClient();
+
 var app = builder.Build();
 
 // Signing configuration
@@ -167,10 +169,130 @@ app.MapPost("/api/v2/payments", async (HttpRequest request) =>
 
     var stored = payments.GetOrAdd(input.PaymentRef, result);
 
+    // Asynchronous mode (like the real TopUpNet): answer "Accepted" now and send the
+    // final result to the callback URL later, optionally more than once (hard case 6).
+    // Turn it on for every payment with Simulate:Async=true, or per request with the
+    // header X-Simulate-Async: true. The URL comes from the header X-Callback-Url
+    // or from Simulate:CallbackUrl.
+    var asyncMode = request.Headers["X-Simulate-Async"] == "true"
+        || app.Configuration.GetValue<bool>("Simulate:Async");
+
+    if (asyncMode && ReferenceEquals(stored, result))
+    {
+        var callbackUrl = request.Headers["X-Callback-Url"].ToString();
+        if (string.IsNullOrWhiteSpace(callbackUrl))
+        {
+            callbackUrl = app.Configuration["Simulate:CallbackUrl"] ?? string.Empty;
+        }
+
+        var delaySeconds = int.TryParse(
+            request.Headers["X-Simulate-Callback-Delay-Seconds"], out var d) && d >= 0
+            ? d
+            : app.Configuration.GetValue("Simulate:CallbackDelaySeconds", 2);
+
+        var count = int.TryParse(
+            request.Headers["X-Simulate-Callback-Count"], out var c) && c is >= 1 and <= 5
+            ? c
+            : app.Configuration.GetValue("Simulate:CallbackCount", 1);
+
+        var accepted = result with
+        {
+            Status = "Accepted",
+            Message = "Top-up accepted. The result will be sent to the callback URL."
+        };
+        payments[input.PaymentRef] = accepted;
+
+        var httpFactory = app.Services.GetRequiredService<IHttpClientFactory>();
+        _ = Task.Run(() => SendCallbacksAsync(
+            httpFactory, payments, result, callbackUrl,
+            TimeSpan.FromSeconds(delaySeconds), count,
+            signingKeyId, signingSecret));
+
+        return Results.Ok(accepted);
+    }
+
+    await SimulateDelayAsync(request);
+
     return Results.Ok(stored);
 });
 
 app.Run();
+
+// Slow biller simulation: header X-Simulate-Delay-Seconds (1 to 60).
+static async Task SimulateDelayAsync(HttpRequest request)
+{
+    if (int.TryParse(request.Headers["X-Simulate-Delay-Seconds"], out var seconds)
+        && seconds is > 0 and <= 60)
+    {
+        try
+        {
+            await Task.Delay(
+                TimeSpan.FromSeconds(seconds),
+                request.HttpContext.RequestAborted);
+        }
+        catch (OperationCanceledException)
+        {
+            // The caller closed the connection (its timeout). Nothing else to do.
+        }
+    }
+}
+
+// Sends the final result to the callback URL, signed like every other request.
+// The stored result is updated first, so asking again with the same PaymentRef
+// returns the final status.
+static async Task SendCallbacksAsync(
+    IHttpClientFactory httpFactory,
+    ConcurrentDictionary<string, PaymentResponse> payments,
+    PaymentResponse final,
+    string callbackUrl,
+    TimeSpan delay,
+    int count,
+    string keyId,
+    string secret)
+{
+    try
+    {
+        await Task.Delay(delay);
+        payments[final.PaymentRef] = final;
+
+        if (string.IsNullOrWhiteSpace(callbackUrl))
+        {
+            Console.WriteLine(
+                $"No callback URL for {final.PaymentRef}; result stored only.");
+            return;
+        }
+
+        var body = JsonSerializer.Serialize(
+            final, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var signature = Convert.ToHexString(
+            HMACSHA256.HashData(
+                Encoding.UTF8.GetBytes(secret),
+                Encoding.UTF8.GetBytes(body))).ToLowerInvariant();
+
+        var client = httpFactory.CreateClient();
+
+        for (var i = 1; i <= count; i++)
+        {
+            using var message = new HttpRequestMessage(
+                HttpMethod.Post, callbackUrl)
+            {
+                Content = new StringContent(
+                    body, Encoding.UTF8, "application/json")
+            };
+            message.Headers.Add("X-TopUpNet-KeyId", keyId);
+            message.Headers.Add("X-TopUpNet-Signature", signature);
+
+            var response = await client.SendAsync(message);
+            Console.WriteLine(
+                $"Callback {i}/{count} for {final.PaymentRef} -> {(int)response.StatusCode}");
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine(
+            $"Callback for {final.PaymentRef} failed: {ex.Message}");
+    }
+}
 
 // Signature Validation
 static async Task<bool> HasValidSignature(
