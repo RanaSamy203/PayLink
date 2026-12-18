@@ -15,6 +15,8 @@ check() {
   return 1
 }
 
+
+
 status=0
 check "api" 8080 || status=1
 check "notifications" 8081 || status=1
