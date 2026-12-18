@@ -2,14 +2,13 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.EntityFrameworkCore;
 using PayLink.Api;
-using PayLink.Api.Modules.BillerIntegration;
-using PayLink.Api.Modules.BillerIntegration.Adapters.AquaCo;
-using PayLink.Api.Modules.BillerIntegration.Adapters.ElectroCo;
-using PayLink.Api.Modules.BillerIntegration.Adapters.TopUpNet;
 using PayLink.Api.Modules.Catalog;
 using PayLink.Api.Modules.Finance;
 using PayLink.Api.Modules.Payments;
 using PayLink.Api.Modules.Payments.Application;
+using PayLink.Billers;
+using PayLink.Billers.Contracts;
+using PayLink.Billers.TopUpNet;
 using PayLink.Api.Modules.Payments.Infrastructure.Persistence;
 using PayLink.Infrastructure.Messaging;
 using PayLink.Infrastructure.Persistence;
@@ -17,6 +16,11 @@ using PayLink.Infrastructure.Persistence;
 var builder = WebApplication.CreateBuilder(args);
 
 var connectionString = builder.Configuration.GetConnectionString("Default");
+
+// Biller Adapters (Part B)
+builder.Services.AddPayLinkBillers(builder.Configuration);
+builder.Services.AddScoped<PaymentService>();
+builder.Services.AddScoped<IBillerOutcomeSink>(sp => sp.GetRequiredService<PaymentService>());
 
 builder.Services.AddCors(options =>
 {
@@ -53,12 +57,6 @@ builder.Services
 builder.Services.AddAuthorization();
 
 
-// Biller Adapter
-
-builder.Services.AddHttpClient<ElectroCoAdapter>();
-builder.Services.AddHttpClient<AquaCoAdapter>();
-builder.Services.AddHttpClient<TopUpNetAdapter>();
-builder.Services.AddScoped<BillerAdapterFactory>();
 
 // Register services BEFORE Build()
 builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
@@ -100,6 +98,15 @@ app.MapCatalogEndpoints();
 app.MapFinanceEndpoints();
 app.MapPaymentEndpoints();
 app.MapCustomerEndpoints();
+app.MapPost("/api/callbacks/topupnet", async (HttpRequest http, TopUpNetCallbackHandler handler, CancellationToken ct) =>
+{
+    using var reader = new StreamReader(http.Body);
+    var body = await reader.ReadToEndAsync(ct);
+    var sig = http.Headers["X-TopUpNet-Signature"].ToString();
+    var res = await handler.HandleAsync(body, sig, ct);
+    return res == CallbackResult.InvalidSignature ? Results.Unauthorized() : Results.Ok(new { result = res.ToString() });
+});
+
 
 if (app.Environment.IsDevelopment())
 {

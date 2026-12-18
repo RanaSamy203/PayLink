@@ -6,6 +6,7 @@ WORKDIR /src
 COPY src/PayLink.Contracts/PayLink.Contracts.csproj src/PayLink.Contracts/
 COPY src/PayLink.Infrastructure/PayLink.Infrastructure.csproj src/PayLink.Infrastructure/
 COPY src/PayLink.Api/PayLink.Api.csproj src/PayLink.Api/
+COPY src/PayLink.Billers/PayLink.Billers.csproj src/PayLink.Billers/
 RUN dotnet restore src/PayLink.Api/PayLink.Api.csproj
 
 COPY . .

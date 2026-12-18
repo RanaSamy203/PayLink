@@ -2,8 +2,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
-using PayLink.Api.Modules.BillerIntegration;
-using PayLink.Api.Modules.BillerIntegration.Contracts;
+using LegacyContracts = PayLink.Api.Modules.BillerIntegration.Contracts;
+using PayLink.Billers.Contracts;
 using PayLink.Api.Modules.Finance;
 using PayLink.Api.Modules.Payments.Domain;
 using PayLink.Api.Modules.Payments.Infrastructure.Persistence;
@@ -30,11 +30,11 @@ public sealed class PaymentService(
     IBillerCatalog catalog,
     IWallet wallet,
     IFeeCalculator fees,
-    BillerAdapterFactory adapters,
+    IBillerAdapterFactory adapters,
     IEventBus bus,
-    TimeProvider clock)
+    TimeProvider clock) : IBillerOutcomeSink
 {
-    public async Task<BillerInquiryResult> InquireAsync(InquiryRequest request, CancellationToken ct = default)
+    public async Task<LegacyContracts.BillerInquiryResult> InquireAsync(InquiryRequest request, CancellationToken ct = default)
     {
         var service = await catalog.GetServiceAsync(request.ServiceId, ct)
             ?? throw new KeyNotFoundException("The biller service is not available.");
@@ -44,12 +44,16 @@ public sealed class PaymentService(
             throw new InvalidOperationException("This service does not support bill inquiry.");
         }
 
-        var adapter = adapters.GetAdapter(service);
-        return await adapter.InquireAsync(new BillerInquiryRequest
+        var adapter = adapters.Create(service.BillerCode);
+        var result = await adapter.InquireAsync(new PayLink.Billers.Contracts.BillInquiryRequest(request.BillAccountRef.Trim()), ct);
+        return new LegacyContracts.BillerInquiryResult
         {
-            BillAccountRef = request.BillAccountRef.Trim(),
-            BillerCode = service.BillerCode
-        }, ct);
+            IsSuccess = result.Found,
+            InquiryReference = result.BillReference,
+            Amount = result.Amount,
+            FailureReason = result.Message ?? result.ErrorCode
+        };
+
     }
 
     public async Task<Payment> ExecuteAsync(ExecutePaymentRequest request, CancellationToken ct = default)
@@ -129,48 +133,44 @@ public sealed class PaymentService(
 
         try
         {
-            var adapter = adapters.GetAdapter(service);
-            var result = await adapter.PayAsync(new BillerPaymentRequest
-            {
-                PaymentReference = payment.Reference,
-                BillAccountRef = payment.BillAccountRef,
-                Amount = payment.Amount,
-                InquiryReference = request.InquiryReference,
-                SimulateFailure = request.SimulateFailure,
-                SimulateAsync = request.SimulateAsync
-            }, ct);
+            var adapter = adapters.Create(service.BillerCode);
+            var result = await adapter.PayAsync(new BillerPaymentRequest(payment.Reference, payment.BillAccountRef, payment.Amount), ct);
 
             payment.SetBillerReference(result.BillerReference);
-            if (result.IsSuccess)
+            switch (result.Status)
             {
-                await wallet.CompleteAsync(payment.Id, ct);
-                payment.TransitionTo(PaymentStatus.Completed, "PAYMENT_COMPLETED");
-                payment.ClearRetry();
-                await payments.SaveChangesAsync(ct);
-                await bus.PublishAsync(new PaymentCompletedEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,
-                    payment.Id, payment.Reference, customer.Id, customer.Phone, service.BillerCode,
-                    payment.Amount, payment.Fee), ct);
-            }
-            else if (result.IsPending)
-            {
-                payment.TransitionTo(PaymentStatus.Unknown, "BILLER_PENDING", "Biller outcome is pending.");
-                ScheduleRetry(payment);
-                await payments.SaveChangesAsync(ct);
-                await bus.PublishAsync(new PaymentUnknownEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,
-                    payment.Id, payment.Reference, customer.Id, customer.Phone, service.BillerCode, payment.Amount), ct);
-            }
-            else
-            {
-                await wallet.ReleaseAsync(payment.Id, result.FailureReason ?? "Payment failed", ct);
-                payment.TransitionTo(PaymentStatus.Failed, "PAYMENT_FAILED", result.FailureReason);
-                payment.ClearRetry();
-                await payments.SaveChangesAsync(ct);
-                await bus.PublishAsync(new PaymentFailedEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,
-                    payment.Id, payment.Reference, customer.Id, customer.Phone, service.BillerCode,
-                    payment.Amount, result.FailureReason ?? "Payment failed"), ct);
+                case BillerPaymentStatus.Confirmed:
+                    await wallet.CompleteAsync(payment.Id, ct);
+                    payment.TransitionTo(PaymentStatus.Completed, "PAYMENT_COMPLETED");
+                    payment.ClearRetry();
+                    await payments.SaveChangesAsync(ct);
+                    await bus.PublishAsync(new PaymentCompletedEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,
+                        payment.Id, payment.Reference, customer.Id, customer.Phone, service.BillerCode,
+                        payment.Amount, payment.Fee), ct);
+                    break;
+                case BillerPaymentStatus.Accepted:
+                    payment.TransitionTo(PaymentStatus.Unknown, "BILLER_PENDING", result.Message ?? "Biller outcome is pending.");
+                    ScheduleRetry(payment);
+                    await payments.SaveChangesAsync(ct);
+                    await bus.PublishAsync(new PaymentUnknownEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,
+                        payment.Id, payment.Reference, customer.Id, customer.Phone, service.BillerCode, payment.Amount), ct);
+                    break;
+                case BillerPaymentStatus.Refused:
+                    await wallet.ReleaseAsync(payment.Id, result.Message ?? result.ErrorCode ?? "Payment failed", ct);
+                    payment.TransitionTo(PaymentStatus.Failed, "PAYMENT_FAILED", result.Message ?? result.ErrorCode);
+                    payment.ClearRetry();
+                    await payments.SaveChangesAsync(ct);
+                    await bus.PublishAsync(new PaymentFailedEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,
+                        payment.Id, payment.Reference, customer.Id, customer.Phone, service.BillerCode,
+                        payment.Amount, result.Message ?? result.ErrorCode ?? "Payment failed"), ct);
+                    break;
+                default:
+                    await MarkUnknownAsync(payment, customer, service, result.Message ?? result.ErrorCode ?? "Biller outcome unknown.", ct);
+                    break;
             }
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException)
+ when (!ct.IsCancellationRequested)
         {
             await MarkUnknownAsync(payment, customer, service, "Biller call timed out.", ct);
         }
@@ -180,6 +180,45 @@ public sealed class PaymentService(
         }
 
         return payment;
+    }
+
+    public async Task OnBillerOutcomeAsync(string paymentReference, BillerPaymentStatus status,
+        string? errorCode, string? message, CancellationToken ct = default)
+    {
+        var payment = await payments.Payments.AsTracking()
+            .SingleOrDefaultAsync(p => p.Reference == paymentReference, ct);
+        if (payment is null) return;
+        if (payment.Status is PaymentStatus.Completed or PaymentStatus.Failed or PaymentStatus.Refunded) return;
+
+        var customer = await finance.Customers.AsNoTracking()
+            .SingleOrDefaultAsync(c => c.Id == payment.CustomerId, ct);
+        var service = await catalog.GetServiceAsync(payment.ServiceId, ct);
+        if (customer is null || service is null) return;
+
+        if (status == BillerPaymentStatus.Confirmed)
+        {
+            await wallet.CompleteAsync(payment.Id, ct);
+            payment.TransitionTo(PaymentStatus.Completed, "PAYMENT_COMPLETED");
+            payment.ClearRetry();
+            await payments.SaveChangesAsync(ct);
+            await bus.PublishAsync(new PaymentCompletedEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,
+                payment.Id, payment.Reference, customer.Id, customer.Phone, service.BillerCode,
+                payment.Amount, payment.Fee), ct);
+        }
+        else if (status == BillerPaymentStatus.Refused)
+        {
+            await wallet.ReleaseAsync(payment.Id, message ?? errorCode ?? "Payment failed", ct);
+            payment.TransitionTo(PaymentStatus.Failed, "PAYMENT_FAILED", message ?? errorCode);
+            payment.ClearRetry();
+            await payments.SaveChangesAsync(ct);
+            await bus.PublishAsync(new PaymentFailedEvent(Guid.NewGuid(), clock.GetUtcNow().UtcDateTime,
+                payment.Id, payment.Reference, customer.Id, customer.Phone, service.BillerCode,
+                payment.Amount, message ?? errorCode ?? "Payment failed"), ct);
+        }
+        else
+        {
+            await MarkUnknownAsync(payment, customer, service, message ?? "Biller outcome pending.", ct);
+        }
     }
 
     public async Task<Payment?> LookupAsync(string reference, CancellationToken ct = default) =>
@@ -197,7 +236,7 @@ public sealed class PaymentService(
             .Include(p => p.StatusChanges)
             .SingleOrDefaultAsync(p => p.Reference == reference, ct);
 
-    public async Task<bool> ApplyResultAsync(Payment payment, BillerPaymentResult result, string source, CancellationToken ct = default)
+    public async Task<bool> ApplyResultAsync(Payment payment, LegacyContracts.BillerPaymentResult result, string source, CancellationToken ct = default)
     {
         if (payment.Status is PaymentStatus.Completed or PaymentStatus.Failed or PaymentStatus.Refunded)
         {
