@@ -1,0 +1,37 @@
+### **Q1. Patterns**
+
+We use the **State Pattern** to manage payment state transitions and the **Chain of Responsibility** for fraud checks. Fraud checks run in order: WalletStatus, Amount, DailyLimit, and Balance. The first failed check stops the chain. Velocity checks are also handled by `WalletService`.
+
+### **Q2. AquaCo Refuses with Error Code**
+
+The payment is initiated, fraud checks pass, and funds are held. `AquaCoAdapter` returns `Refused` with an error code and message. `Wallet.ReleaseAsync` refunds the amount and fee, then the payment becomes `Failed` and publishes `PaymentFailedEvent`.
+
+**Note:** The failure reason is returned in the API response but is not displayed on the receipt. The demo uses the `X-Simulate-Failure` header to simulate failures.
+
+### **Q3. SMS Provider Down**
+
+The payment is marked `Completed` first, then `PaymentCompletedEvent` is published to RabbitMQ. Notifications handles SMS and push independently, so payment is not affected if the SMS provider is down.
+
+SMS retries every 30 seconds for up to 4 attempts, then becomes `Undelivered`. We can simulate provider failure using:
+
+`PUT /api/notifications/mock-providers/{channel}`
+
+### **Q4. Pipeline Problems**
+
+- If `build-and-test` fails, deployment and smoke tests do not run.
+- If `docker compose up --wait` fails, the deployment fails.
+- If containers start but health checks fail, automatic rollback is triggered.
+
+**Limitations:** If `docker compose up --wait` itself fails, the script stops before rollback, requiring manual rollback using `bash scripts/rollback.sh`. The frontend is also not included in rollback.
+
+### **Q5. AI Refactoring You Critiqued: Observer Pattern**
+
+AI suggested an `IEventBus` using RabbitMQ and in-memory events, subscribers, `EventId`, a `processed_events` table, and a retry loop.
+
+**Problems:**
+
+- It incorrectly called the retry loop the Command Pattern.
+- Events may be lost if publishing fails after the database commit.
+- Messages may be duplicated or received out of order.
+
+**Final Fix:** We removed the incorrect Command Pattern label, ignored duplicate events using `EventId`, and made Reconciliation ignore duplicate events.
